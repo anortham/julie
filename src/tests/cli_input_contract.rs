@@ -867,3 +867,416 @@ fn cli_subcommands_parse_with_global_and_target_workspace_flags() {
         );
     }
 }
+
+struct CliServiceFixture {
+    base: String,
+    token: String,
+    task: tokio::task::JoinHandle<anyhow::Result<()>>,
+}
+
+impl CliServiceFixture {
+    async fn start(home: &tempfile::TempDir) -> Self {
+        let paths = crate::paths::RegistryPaths::with_home(home.path().to_path_buf());
+        let app = crate::service::ServiceApp::new(crate::service::ServiceConfig {
+            idle: None,
+            registry_paths: paths.clone(),
+        })
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(app.serve(listener));
+        let record = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(record) = crate::service::discovery::read_record(&paths).unwrap() {
+                    break record;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("service discovery record was not written");
+        assert_eq!(record.port, port);
+        Self {
+            base: format!("http://127.0.0.1:{port}"),
+            token: record.token,
+            task,
+        }
+    }
+
+    async fn status(&self) -> serde_json::Value {
+        reqwest::Client::new()
+            .get(format!("{}/status", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+
+    async fn stop(self) {
+        reqwest::Client::new()
+            .post(format!("{}/shutdown", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .unwrap();
+        self.task.await.unwrap().unwrap();
+    }
+}
+
+async fn run_cli_with_home(args: Vec<String>, home: std::path::PathBuf) -> std::process::Output {
+    run_cli_with_home_in(args, home, std::env::current_dir().unwrap()).await
+}
+
+async fn run_cli_with_home_in(
+    args: Vec<String>,
+    home: std::path::PathBuf,
+    current_dir: std::path::PathBuf,
+) -> std::process::Output {
+    let binary = crate::tests::request_process_helpers::resolve_julie_binary();
+    tokio::task::spawn_blocking(move || {
+        std::process::Command::new(binary)
+            .args(args)
+            .env("JULIE_HOME", home)
+            .current_dir(current_dir)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+fn cli_contract_workspace(parent: &std::path::Path) -> std::path::PathBuf {
+    let root = parent.join("workspace");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join(".git"), "gitdir: nowhere\n").unwrap();
+    std::fs::write(root.join("src/main.rs"), "pub fn cli_contract_probe() {}\n").unwrap();
+    root
+}
+
+fn assert_workspace_index_owned_by_service(home: &std::path::Path, workspace: &std::path::Path) {
+    let workspace_root = workspace.canonicalize().unwrap();
+    let workspace_id =
+        crate::workspace::registry::generate_workspace_id(&workspace_root.to_string_lossy())
+            .unwrap();
+    assert!(
+        home.join("indexes")
+            .join(&workspace_id)
+            .join("facts.sqlite")
+            .exists()
+    );
+    assert!(!workspace.join(".julie/indexes").exists());
+}
+
+#[tokio::test]
+async fn cli_named_command_uses_the_machine_service_by_default() {
+    let home = tempfile::tempdir().unwrap();
+    let service = CliServiceFixture::start(&home).await;
+    let workspace_parent = tempfile::tempdir().unwrap();
+    let workspace = cli_contract_workspace(workspace_parent.path());
+    let workspace_arg = workspace.to_string_lossy().into_owned();
+
+    let output = run_cli_with_home(
+        vec![
+            "--workspace".into(),
+            workspace_arg.clone(),
+            "workspace".into(),
+            "status".into(),
+            "--path".into(),
+            workspace_arg,
+            "--semantics".into(),
+            "off".into(),
+            "--json".into(),
+        ],
+        home.path().to_path_buf(),
+    )
+    .await;
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("julie: mode=service"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["ok"], true);
+    assert_workspace_index_owned_by_service(home.path(), &workspace);
+    let status = service.status().await;
+    assert!(
+        status["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|request| { request["tool"] == "manage_workspace" && request["outcome"] == "ok" })
+    );
+    service.stop().await;
+}
+
+#[tokio::test]
+async fn cli_workspace_open_uses_the_machine_service_by_default() {
+    let home = tempfile::tempdir().unwrap();
+    let service = CliServiceFixture::start(&home).await;
+    let workspace_parent = tempfile::tempdir().unwrap();
+    let workspace = cli_contract_workspace(workspace_parent.path());
+    let workspace_arg = workspace.to_string_lossy().into_owned();
+
+    let output = run_cli_with_home(
+        vec![
+            "--workspace".into(),
+            workspace_arg.clone(),
+            "workspace".into(),
+            "open".into(),
+            "--path".into(),
+            workspace_arg,
+            "--semantics".into(),
+            "off".into(),
+            "--json".into(),
+        ],
+        home.path().to_path_buf(),
+    )
+    .await;
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["ok"], true);
+    assert_workspace_index_owned_by_service(home.path(), &workspace);
+    let status = service.status().await;
+    assert!(
+        status["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|request| { request["tool"] == "manage_workspace" && request["outcome"] == "ok" })
+    );
+    service.stop().await;
+}
+
+#[tokio::test]
+async fn cli_workspace_refresh_uses_its_explicit_workspace_id() {
+    let home = tempfile::tempdir().unwrap();
+    let service = CliServiceFixture::start(&home).await;
+    let workspace_parent = tempfile::tempdir().unwrap();
+    let workspace = cli_contract_workspace(workspace_parent.path());
+    let indexed = reqwest::Client::new()
+        .post(format!("{}/api/manage_workspace", service.base))
+        .bearer_auth(&service.token)
+        .json(&serde_json::json!({
+            "operation": "index",
+            "path": workspace.to_string_lossy(),
+            "semantics": "off"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(indexed.status(), reqwest::StatusCode::OK);
+    let indexed_reply: serde_json::Value = indexed.json().await.unwrap();
+    let workspace_id = indexed_reply["workspace_id"].as_str().unwrap().to_owned();
+
+    let output = run_cli_with_home(
+        vec![
+            "workspace".into(),
+            "refresh".into(),
+            "--workspace-id".into(),
+            workspace_id.clone(),
+            "--semantics".into(),
+            "off".into(),
+            "--json".into(),
+        ],
+        home.path().to_path_buf(),
+    )
+    .await;
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["ok"], true);
+    let status = service.status().await;
+    assert!(
+        status["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|request| { request["tool"] == "manage_workspace" && request["outcome"] == "ok" })
+    );
+    service.stop().await;
+}
+
+#[tokio::test]
+async fn cli_replay_uses_the_machine_service_by_default() {
+    let home = tempfile::tempdir().unwrap();
+    let service = CliServiceFixture::start(&home).await;
+    let workspace_parent = tempfile::tempdir().unwrap();
+    let workspace = cli_contract_workspace(workspace_parent.path());
+    let workspace_arg = workspace.to_string_lossy().into_owned();
+    let input = workspace_parent.path().join("trace.jsonl");
+    std::fs::write(
+        &input,
+        serde_json::json!({
+            "schema_version": 1,
+            "request_id": "cli-replay-service",
+            "request": {
+                "name": "manage_workspace",
+                "arguments": {
+                    "operation": "status",
+                    "path": workspace_arg.clone(),
+                },
+                "workspace": workspace_arg.clone(),
+                "semantics": "off",
+            }
+        })
+        .to_string()
+            + "\n",
+    )
+    .unwrap();
+
+    let output = run_cli_with_home(
+        vec![
+            "--workspace".into(),
+            workspace_arg,
+            "tools".into(),
+            "replay".into(),
+            "--input".into(),
+            input.to_string_lossy().into_owned(),
+            "--json".into(),
+        ],
+        home.path().to_path_buf(),
+    )
+    .await;
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["request_id"], "cli-replay-service");
+    let status = service.status().await;
+    assert!(
+        status["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|request| { request["tool"] == "manage_workspace" && request["outcome"] == "ok" })
+    );
+    assert_workspace_index_owned_by_service(home.path(), &workspace);
+    service.stop().await;
+}
+
+#[tokio::test]
+async fn cli_replay_resolves_primary_and_relative_workspaces_through_service() {
+    let home = tempfile::tempdir().unwrap();
+    let service = CliServiceFixture::start(&home).await;
+    let workspace_parent = tempfile::tempdir().unwrap();
+    let workspace_name = format!("julie_replay_{}", std::process::id());
+    let workspace = workspace_parent.path().join(&workspace_name);
+    std::fs::create_dir_all(workspace.join("src")).unwrap();
+    std::fs::write(workspace.join(".git"), "gitdir: nowhere\n").unwrap();
+    std::fs::write(
+        workspace.join("src/main.rs"),
+        "pub fn cli_contract_probe() {}\n",
+    )
+    .unwrap();
+    assert!(!std::path::Path::new(&workspace_name).exists());
+    let workspace_arg = workspace.to_string_lossy().into_owned();
+    let input = workspace_parent.path().join("trace.jsonl");
+    let records = [
+        serde_json::json!({
+            "schema_version": 1,
+            "request_id": "cli-replay-primary",
+            "request": {
+                "name": "fast_search",
+                "arguments": {
+                    "query": "cli_contract_probe",
+                    "backend": "lexical"
+                },
+                "workspace": "primary",
+                "semantics": "off"
+            }
+        }),
+        serde_json::json!({
+            "schema_version": 1,
+            "request_id": "cli-replay-relative",
+            "request": {
+                "name": "fast_search",
+                "arguments": {
+                    "query": "cli_contract_probe",
+                    "backend": "lexical"
+                },
+                "workspace": workspace_name,
+                "semantics": "off"
+            }
+        }),
+    ];
+    std::fs::write(
+        &input,
+        records
+            .iter()
+            .map(serde_json::Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .unwrap();
+
+    let output = run_cli_with_home_in(
+        vec![
+            "--workspace".into(),
+            workspace_arg,
+            "tools".into(),
+            "replay".into(),
+            "--input".into(),
+            input.to_string_lossy().into_owned(),
+            "--json".into(),
+        ],
+        home.path().to_path_buf(),
+        workspace_parent.path().to_path_buf(),
+    )
+    .await;
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output_lines: Vec<serde_json::Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(output_lines.len(), 2);
+    assert_eq!(output_lines[0]["request_id"], "cli-replay-primary");
+    assert_eq!(output_lines[0]["ok"], true);
+    assert_eq!(output_lines[1]["request_id"], "cli-replay-relative");
+    assert_eq!(output_lines[1]["ok"], true);
+    let expected_workspace_id = crate::workspace::registry::generate_workspace_id(
+        &workspace.canonicalize().unwrap().to_string_lossy(),
+    )
+    .unwrap();
+    for line in &output_lines {
+        assert_eq!(line["reply"]["workspace_id"], expected_workspace_id);
+        assert!(
+            line["reply"]["result"]
+                .to_string()
+                .contains("cli_contract_probe")
+        );
+    }
+    service.stop().await;
+}

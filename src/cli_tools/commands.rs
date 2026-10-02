@@ -310,6 +310,9 @@ impl CliToolCommand for WorkspaceArgs {
         if let Some(ref p) = self.path {
             map.insert("path".into(), Value::String(p.clone()));
         }
+        if let Some(ref workspace_id) = self.workspace_id {
+            map.insert("workspace_id".into(), Value::String(workspace_id.clone()));
+        }
         if self.force {
             map.insert("force".into(), Value::Bool(true));
         }

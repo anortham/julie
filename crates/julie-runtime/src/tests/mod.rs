@@ -2,6 +2,7 @@
 // Relocated from the top-crate: all handler-free watcher + workspace tests.
 
 // ── Watcher tests ──────────────────────────────────────────────────────────
+pub mod watcher_events;
 pub mod watcher_filtering; // Gitignore/julieignore filtering, blacklist, extension policy
 pub mod watcher_freshness;
 pub mod watcher_mutation_gate; // Per-workspace mutation gate concurrency contract

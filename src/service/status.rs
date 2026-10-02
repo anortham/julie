@@ -2,7 +2,7 @@ use crate::request_engine::semantic::EmbeddingChildStatus;
 use crate::tools::workspace::commands::registry::CheckoutStatus;
 use serde::Serialize;
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const KEEP_REQUESTS: usize = 50;
@@ -28,6 +28,17 @@ pub struct ErrorRecord {
 pub struct StatusLog {
     started: Instant,
     inner: Mutex<Inner>,
+    drained: tokio::sync::Notify,
+}
+
+#[derive(Clone)]
+pub struct ActivityGuard {
+    ticket: Arc<ActivityTicket>,
+}
+
+struct ActivityTicket {
+    status: Arc<StatusLog>,
+    completion: OnceLock<(RequestRecord, Option<ErrorRecord>)>,
 }
 
 struct Inner {
@@ -57,6 +68,7 @@ impl StatusLog {
         let now = Instant::now();
         Self {
             started: now,
+            drained: tokio::sync::Notify::new(),
             inner: Mutex::new(Inner {
                 requests: VecDeque::new(),
                 errors: VecDeque::new(),
@@ -76,6 +88,16 @@ impl StatusLog {
         inner.last_activity = Instant::now();
     }
 
+    pub fn activity(self: &Arc<Self>) -> ActivityGuard {
+        self.begin();
+        ActivityGuard {
+            ticket: Arc::new(ActivityTicket {
+                status: Arc::clone(self),
+                completion: OnceLock::new(),
+            }),
+        }
+    }
+
     pub fn end(&self, record: RequestRecord, error: Option<ErrorRecord>) {
         let mut inner = self.guard();
         inner.in_flight = inner.in_flight.saturating_sub(1);
@@ -85,6 +107,24 @@ impl StatusLog {
         if let Some(error) = error {
             inner.errors.push_front(error);
             inner.errors.truncate(KEEP_ERRORS);
+        }
+        if inner.in_flight == 0 {
+            self.drained.notify_one();
+        }
+    }
+
+    fn cancel_activity(&self) {
+        let mut inner = self.guard();
+        inner.in_flight = inner.in_flight.saturating_sub(1);
+        inner.last_activity = Instant::now();
+        if inner.in_flight == 0 {
+            self.drained.notify_one();
+        }
+    }
+
+    pub async fn wait_for_idle(&self) {
+        while self.idle_for().is_none() {
+            self.drained.notified().await;
         }
     }
 
@@ -113,6 +153,22 @@ impl StatusLog {
             checkouts,
             requests: inner.requests.iter().cloned().collect(),
             errors: inner.errors.iter().cloned().collect(),
+        }
+    }
+}
+
+impl ActivityGuard {
+    pub fn finish(&self, record: RequestRecord, error: Option<ErrorRecord>) {
+        let _ = self.ticket.completion.set((record, error));
+    }
+}
+
+impl Drop for ActivityTicket {
+    fn drop(&mut self) {
+        if let Some((record, error)) = self.completion.take() {
+            self.status.end(record, error);
+        } else {
+            self.status.cancel_activity();
         }
     }
 }

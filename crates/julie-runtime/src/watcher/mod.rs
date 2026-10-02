@@ -30,13 +30,17 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use tokio::sync::{Mutex as TokioMutex, mpsc};
 use tracing::{debug, error, info, warn};
 
 use crate::workspace::mutation_gate::Registry as MutationGateRegistry;
 use julie_core::indexing_state::SharedIndexingRuntime;
 use julie_index::checkout_store::CheckoutStore;
+
+const FALLBACK_RESCAN_INTERVAL: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const TEST_FALLBACK_RESCAN_INTERVAL: Duration = Duration::from_secs(1);
 
 pub use types::{FileChangeEvent, FileChangeType, IndexingStats};
 
@@ -101,6 +105,7 @@ pub struct IncrementalIndexer {
     /// Set to true when the event queue overflows (>1000 events).
     /// The queue processor and external callers check this to trigger a full rescan.
     pub needs_rescan: Arc<AtomicBool>,
+    reconciliation_fallback: Arc<AtomicBool>,
 
     /// Relative paths of files whose SQLite update succeeded but Tantivy update
     /// failed. Retried at the start of each queue-processor tick (Fix B-b).
@@ -111,6 +116,14 @@ pub struct IncrementalIndexer {
     mutation_gate_registry: Arc<MutationGateRegistry>,
     #[cfg(test)]
     rescan_read_failures: Arc<StdMutex<HashSet<String>>>,
+    #[cfg(test)]
+    fail_native_watch_for_test: bool,
+    #[cfg(test)]
+    skip_native_registration_for_test: bool,
+    #[cfg(test)]
+    fallback_rescan_interval_for_test: Option<std::time::Duration>,
+    #[cfg(test)]
+    event_sender_for_test: Option<mpsc::UnboundedSender<notify::Result<notify::Event>>>,
     rescan_failed_at: Arc<StdMutex<Option<std::time::Instant>>>,
 
     /// Join handles for the event detector and queue processor tasks.
@@ -168,11 +181,20 @@ impl IncrementalIndexer {
             workspace_root,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             needs_rescan: Arc::new(AtomicBool::new(false)),
+            reconciliation_fallback: Arc::new(AtomicBool::new(false)),
             tantivy_dirty: Arc::new(StdMutex::new(std::collections::HashSet::new())),
             indexing_runtime,
             mutation_gate_registry,
             #[cfg(test)]
             rescan_read_failures: Arc::new(StdMutex::new(HashSet::new())),
+            #[cfg(test)]
+            fail_native_watch_for_test: false,
+            #[cfg(test)]
+            skip_native_registration_for_test: false,
+            #[cfg(test)]
+            fallback_rescan_interval_for_test: None,
+            #[cfg(test)]
+            event_sender_for_test: None,
             rescan_failed_at: Arc::new(StdMutex::new(None)),
             event_task: None,
             queue_task: None,
@@ -185,6 +207,27 @@ impl IncrementalIndexer {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(path.to_string());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_native_watch_with_limit_for_test(&mut self, fallback_interval: Duration) {
+        self.fail_native_watch_for_test = true;
+        self.fallback_rescan_interval_for_test = Some(fallback_interval);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn skip_native_registration_for_test(&mut self, fallback_interval: Duration) {
+        self.skip_native_registration_for_test = true;
+        self.fallback_rescan_interval_for_test = Some(fallback_interval);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn report_watch_limit_error_for_test(&self) {
+        self.event_sender_for_test
+            .as_ref()
+            .expect("native event sender")
+            .send(Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch)))
+            .unwrap();
     }
 
     #[cfg(test)]
@@ -229,67 +272,126 @@ impl IncrementalIndexer {
 
         let (tx, mut rx) = mpsc::unbounded_channel::<notify::Result<notify::Event>>();
 
-        // Create the watcher
+        #[cfg(test)]
+        let event_sender_for_test = tx.clone();
+
         let mut watcher = notify::recommended_watcher(move |res| {
             if let Err(e) = tx.send(res) {
                 error!("Failed to send file event: {}", e);
             }
         })?;
 
-        // Start watching the workspace
-        watcher
-            .watch(&self.workspace_root, notify::RecursiveMode::Recursive)
-            .context("Failed to start watching workspace")?;
+        #[cfg(test)]
+        let watch_result = if std::mem::take(&mut self.fail_native_watch_for_test) {
+            Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch))
+        } else if std::mem::take(&mut self.skip_native_registration_for_test) {
+            Ok(())
+        } else {
+            watcher.watch(&self.workspace_root, notify::RecursiveMode::Recursive)
+        };
+        #[cfg(not(test))]
+        let watch_result = watcher.watch(&self.workspace_root, notify::RecursiveMode::Recursive);
+        let fallback_interval = {
+            #[cfg(test)]
+            {
+                self.fallback_rescan_interval_for_test
+                    .unwrap_or(TEST_FALLBACK_RESCAN_INTERVAL)
+            }
+            #[cfg(not(test))]
+            {
+                FALLBACK_RESCAN_INTERVAL
+            }
+        };
+        let native_watcher_started = match watch_result {
+            Ok(()) => {
+                self.watcher = Some(watcher);
+                #[cfg(test)]
+                {
+                    self.event_sender_for_test = Some(event_sender_for_test);
+                }
+                true
+            }
+            Err(error) if is_watch_limit_error(&error) => {
+                drop(watcher);
+                self.reconciliation_fallback.store(true, Ordering::Release);
+                self.needs_rescan.store(true, Ordering::Release);
+                warn!(
+                    error = %error,
+                    interval_secs = fallback_interval.as_secs(),
+                    "Native file watcher reached the OS watch limit; periodic workspace reconciliation enabled"
+                );
+                false
+            }
+            Err(error) => {
+                return Err(error).context("Failed to start watching workspace");
+            }
+        };
 
-        self.watcher = Some(watcher);
+        if native_watcher_started {
+            let supported_extensions = self.supported_extensions.clone();
+            let gitignore = Arc::new(TokioMutex::new(self.gitignore.clone()));
+            let workspace_root_for_events = self.workspace_root.clone();
+            let index_queue = self.index_queue.clone();
+            let needs_rescan_for_events = self.needs_rescan.clone();
+            let reconciliation_fallback_for_events = Arc::clone(&self.reconciliation_fallback);
+            let fallback_interval_for_events = fallback_interval;
 
-        // Start the event processing task
-        // Clone the necessary components that are Sync
-        let supported_extensions = self.supported_extensions.clone();
-        let gitignore = self.gitignore.clone();
-        let workspace_root_for_events = self.workspace_root.clone();
-        let index_queue = self.index_queue.clone();
-        let needs_rescan_for_events = self.needs_rescan.clone();
+            let event_handle = tokio::spawn(async move {
+                info!("File system event detector started");
+                while let Some(event_result) = rx.recv().await {
+                    let supported_extensions = supported_extensions.clone();
+                    let gitignore = Arc::clone(&gitignore);
+                    let workspace_root_for_events = workspace_root_for_events.clone();
+                    let index_queue = index_queue.clone();
+                    let needs_rescan_for_events = needs_rescan_for_events.clone();
+                    let reconciliation_fallback_for_events =
+                        Arc::clone(&reconciliation_fallback_for_events);
 
-        let event_handle = tokio::spawn(async move {
-            info!("File system event detector started");
-            while let Some(event_result) = rx.recv().await {
-                let supported_extensions = supported_extensions.clone();
-                let gitignore = gitignore.clone();
-                let workspace_root_for_events = workspace_root_for_events.clone();
-                let index_queue = index_queue.clone();
-                let needs_rescan_for_events = needs_rescan_for_events.clone();
-
-                let _ = run_guarded_task_step("event-detector", async move {
-                    match event_result {
-                        Ok(event) => {
-                            debug!("File system event detected: {:?}", event);
-                            if let Err(e) = events::process_file_system_event(
-                                &supported_extensions,
-                                &gitignore,
-                                &workspace_root_for_events,
-                                index_queue,
-                                event,
-                                &needs_rescan_for_events,
-                            )
-                            .await
-                            {
-                                error!("Error processing file system event: {}", e);
+                    let _ = run_guarded_task_step("event-detector", async move {
+                        match event_result {
+                            Ok(event) => {
+                                debug!("File system event detected: {:?}", event);
+                                let mut gitignore = gitignore.lock().await;
+                                if let Err(e) = events::process_file_system_event(
+                                    &supported_extensions,
+                                    &mut gitignore,
+                                    &workspace_root_for_events,
+                                    index_queue,
+                                    event,
+                                    &needs_rescan_for_events,
+                                )
+                                .await
+                                {
+                                    error!("Error processing file system event: {}", e);
+                                }
+                            }
+                            Err(error) if is_watch_limit_error(&error) => {
+                                needs_rescan_for_events.store(true, Ordering::Release);
+                                if !reconciliation_fallback_for_events
+                                    .swap(true, Ordering::AcqRel)
+                                {
+                                    warn!(
+                                        error = %error,
+                                        interval_secs = fallback_interval_for_events.as_secs(),
+                                        "Native file watcher reached the OS watch limit; periodic workspace reconciliation enabled"
+                                    );
+                                }
+                            }
+                            Err(error) => {
+                                warn!("File watcher error: {}", error);
                             }
                         }
-                        Err(e) => {
-                            warn!("File watcher error: {}", e);
-                        }
-                    }
-                })
-                .await;
-            }
-        });
-        self.event_task = Some(event_handle);
+                    })
+                    .await;
+                }
+            });
+            self.event_task = Some(event_handle);
+        }
 
-        // Spawn background task to process queued events
-        // Clone all the components needed for processing
         let cancel_flag_queue = self.cancel_flag.clone();
+        let reconciliation_fallback_queue = Arc::clone(&self.reconciliation_fallback);
+        let needs_rescan_queue = Arc::clone(&self.needs_rescan);
+        let fallback_interval_for_queue = fallback_interval;
         let queue_runtime = runtime::QueueRuntime::new(
             Arc::clone(&self.store),
             Arc::clone(&self.embedding_provider),
@@ -308,7 +410,9 @@ impl IncrementalIndexer {
 
         let queue_handle = tokio::spawn(async move {
             use tokio::time::{Duration, interval};
-            let mut tick = interval(Duration::from_secs(1)); // Process queue every second
+            let mut tick = interval(Duration::from_secs(1));
+            let mut next_fallback_rescan =
+                tokio::time::Instant::now() + fallback_interval_for_queue;
 
             info!("Background queue processor started");
             loop {
@@ -318,6 +422,14 @@ impl IncrementalIndexer {
                     queue_runtime.drain_for_shutdown().await;
                     info!("Queue processor cancelled, exiting");
                     break;
+                }
+
+                if reconciliation_fallback_queue.load(Ordering::Acquire)
+                    && tokio::time::Instant::now() >= next_fallback_rescan
+                {
+                    needs_rescan_queue.store(true, Ordering::Release);
+                    next_fallback_rescan =
+                        tokio::time::Instant::now() + fallback_interval_for_queue;
                 }
 
                 let queue_runtime = queue_runtime.clone();
@@ -332,7 +444,10 @@ impl IncrementalIndexer {
         }
         self.queue_task = Some(queue_handle);
 
-        info!("File watcher started successfully with background queue processing");
+        info!(
+            native_watcher = native_watcher_started,
+            "Workspace change processor started"
+        );
         Ok(())
     }
 
@@ -360,6 +475,8 @@ impl IncrementalIndexer {
         if let Some(watcher) = self.watcher.take() {
             drop(watcher);
         }
+        #[cfg(test)]
+        drop(self.event_sender_for_test.take());
 
         // Join event task (exits quickly once rx yields None).
         if let Some(handle) = self.event_task.take() {
@@ -374,12 +491,20 @@ impl IncrementalIndexer {
         Ok(())
     }
 
-    /// True while the notify watcher and both background tasks are alive.
+    /// True while the native watcher or reconciliation fallback and queue task are alive.
     pub fn is_running(&self) -> bool {
-        self.watcher.is_some()
-            && self.event_task.is_some()
-            && self.queue_task.is_some()
-            && !self.cancel_flag.load(Ordering::Acquire)
+        let queue_running = self
+            .queue_task
+            .as_ref()
+            .is_some_and(|task| !task.is_finished());
+        let native_watcher_running = self.watcher.is_some()
+            && self
+                .event_task
+                .as_ref()
+                .is_some_and(|task| !task.is_finished());
+        !self.cancel_flag.load(Ordering::Acquire)
+            && queue_running
+            && (native_watcher_running || self.reconciliation_fallback.load(Ordering::Acquire))
     }
 
     /// Time of the newest file event the queue processor handled. The dedup map
@@ -388,4 +513,8 @@ impl IncrementalIndexer {
     pub async fn last_file_event_at(&self) -> Option<SystemTime> {
         self.last_processed.lock().await.values().max().copied()
     }
+}
+
+fn is_watch_limit_error(error: &notify::Error) -> bool {
+    matches!(&error.kind, notify::ErrorKind::MaxFilesWatch)
 }

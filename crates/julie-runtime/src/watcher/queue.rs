@@ -21,11 +21,30 @@ pub(crate) fn enqueue_file_change(
         .rposition(|existing| affected_path(existing) == incoming_path)
     {
         if let Some(existing) = queue.get(existing_index).cloned() {
+            if let (
+                FileChangeType::Renamed { from, .. },
+                FileChangeType::Deleted | FileChangeType::Renamed { .. },
+            ) = (&existing.change_type, &event.change_type)
+            {
+                queue[existing_index] = FileChangeEvent {
+                    path: from.clone(),
+                    change_type: FileChangeType::Deleted,
+                    timestamp: existing.timestamp,
+                };
+                return push_file_change(queue, event);
+            }
             queue[existing_index] = merge_file_change(&existing, event);
         }
         return EnqueueOutcome { drained: 0 };
     }
 
+    push_file_change(queue, event)
+}
+
+fn push_file_change(
+    queue: &mut VecDeque<FileChangeEvent>,
+    event: FileChangeEvent,
+) -> EnqueueOutcome {
     let mut drained = 0;
     if queue.len() >= MAX_QUEUE_SIZE {
         while queue.len() > OVERFLOW_TARGET_SIZE {
@@ -49,12 +68,13 @@ pub(crate) fn merge_file_change(
             FileChangeType::Modified
         }
         (FileChangeType::Created, FileChangeType::Deleted) => FileChangeType::Deleted,
-        (FileChangeType::Renamed { from, to }, FileChangeType::Modified) => {
-            FileChangeType::Renamed {
-                from: from.clone(),
-                to: to.clone(),
-            }
-        }
+        (
+            FileChangeType::Renamed { from, to },
+            FileChangeType::Created | FileChangeType::Modified,
+        ) => FileChangeType::Renamed {
+            from: from.clone(),
+            to: to.clone(),
+        },
         _ => incoming.change_type.clone(),
     };
 

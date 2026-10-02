@@ -44,8 +44,7 @@ pub type SharedTera = Arc<RwLock<Tera>>;
 /// Configuration for the dashboard server.
 #[derive(Debug, Clone)]
 pub struct DashboardConfig {
-    /// When true, templates are re-read from disk on every render.
-    /// Automatically enabled when `dashboard/templates/` exists on disk.
+    /// When true, templates and static assets are loaded from disk.
     pub dev_mode: bool,
     /// Path to the `dashboard/` directory.
     pub dashboard_dir: PathBuf,
@@ -53,11 +52,9 @@ pub struct DashboardConfig {
 
 impl Default for DashboardConfig {
     fn default() -> Self {
-        let dashboard_dir = PathBuf::from("dashboard");
-        let dev_mode = dashboard_dir.join("templates").is_dir();
         Self {
-            dev_mode,
-            dashboard_dir,
+            dev_mode: false,
+            dashboard_dir: PathBuf::from("dashboard"),
         }
     }
 }
@@ -233,7 +230,22 @@ pub async fn serve_static(State(state): State<AppState>, Path(path): Path<String
     let asset_path = format!("static/{path}");
 
     let data: Vec<u8> = if state.config.dev_mode {
-        let full_path = state.config.dashboard_dir.join("static").join(&path);
+        let relative_path = std::path::Path::new(&path);
+        if !relative_path
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)))
+        {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let static_root =
+            match tokio::fs::canonicalize(state.config.dashboard_dir.join("static")).await {
+                Ok(root) => root,
+                Err(_) => return StatusCode::NOT_FOUND.into_response(),
+            };
+        let full_path = match tokio::fs::canonicalize(static_root.join(relative_path)).await {
+            Ok(path) if path.starts_with(&static_root) => path,
+            _ => return StatusCode::NOT_FOUND.into_response(),
+        };
         match tokio::fs::read(&full_path).await {
             Ok(bytes) => bytes,
             Err(_) => return StatusCode::NOT_FOUND.into_response(),

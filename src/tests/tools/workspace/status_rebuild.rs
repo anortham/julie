@@ -10,6 +10,7 @@ use crate::tools::workspace::ManageWorkspaceTool;
 use crate::tools::workspace::commands::ManageWorkspaceRequest;
 use crate::tools::workspace::commands::registry::CheckoutStatus;
 use crate::workspace::registry::generate_workspace_id;
+use julie_index::checkout_store::TantivyState;
 
 fn tool(operation: &str, path: Option<&Path>) -> ManageWorkspaceTool {
     ManageWorkspaceTool {
@@ -188,6 +189,71 @@ async fn rebuild_recreates_the_index_dir_with_the_same_symbol_count() {
     let after = checkouts(&handler, Some(&target)).await;
     assert_eq!(after[0].symbol_count, before);
     assert_eq!(after[0].tantivy, "present");
+}
+
+#[tokio::test]
+async fn workspace_index_rebuilds_stale_tantivy_when_workspace_files_are_unchanged() {
+    let temp = tempfile::tempdir().unwrap();
+    let (handler, _db, primary_id, primary_path) = handler_with_registry(temp.path()).await;
+    tool("index", Some(&primary_path))
+        .call_tool(&handler)
+        .await
+        .unwrap();
+    handler
+        .stop_loaded_workspace_file_watching_for_test()
+        .await
+        .unwrap();
+
+    let index_dir = handler.workspace_index_dir_for(&primary_id).await.unwrap();
+    let store = handler
+        .checkout_store_for_workspace(&primary_id, &primary_path)
+        .await
+        .unwrap();
+    let tantivy = tantivy::Index::open_in_dir(index_dir.join("tantivy")).unwrap();
+    let writer: tantivy::IndexWriter = tantivy.writer(64_000_000).unwrap();
+    let changed_file = primary_path.join("main.rs");
+    fs::write(&changed_file, "fn after_projection_failure() {}\n").unwrap();
+
+    let failed = tool("index", Some(&primary_path))
+        .call_tool(&handler)
+        .await
+        .unwrap();
+    assert!(failed.is_error.unwrap_or(false));
+    let facts = store.current().facts().unwrap();
+    let path = facts
+        .reader()
+        .paths()
+        .unwrap()
+        .into_iter()
+        .find(|path| path.path == "main.rs")
+        .unwrap();
+    assert_eq!(
+        path.blob_hash,
+        blake3::hash(&fs::read(&changed_file).unwrap())
+            .to_hex()
+            .to_string()
+    );
+    assert_eq!(store.status().tantivy, TantivyState::Stale);
+    assert!(!index_dir.join("tantivy/julie.meta.json").exists());
+    drop(facts);
+    drop(writer);
+    drop(tantivy);
+
+    let retried = tool("index", Some(&primary_path))
+        .call_tool(&handler)
+        .await
+        .unwrap();
+    assert!(!retried.is_error.unwrap_or(false));
+    assert_eq!(store.status().tantivy, TantivyState::Present);
+    assert_eq!(store.current().searcher().num_docs(), 2);
+    let graph = store.current();
+    let names = graph
+        .graph()
+        .symbols_in_path("main.rs")
+        .iter()
+        .map(|id| graph.graph().symbol(*id).name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["after_projection_failure"]);
 }
 
 #[test]

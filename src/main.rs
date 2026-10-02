@@ -1,17 +1,15 @@
-//! `julie-server` — the MCP entry point.
+//! `julie-server` — machine service, stdio shim, and CLI entry points.
 //!
-//! Serves the in-process MCP handler over stdio or executes CLI tool commands.
+//! Runs the machine service or stdio shim and dispatches CLI tool commands.
 
 use clap::Parser;
-use std::sync::Arc;
-
 use julie::cli::{Cli, Command};
 use julie::cli_tools::output::{
     format_failure_envelope, format_success_envelope, write_stdout_safe,
 };
 use julie::cli_tools::run_cli_tool;
 use julie::cli_tools::subcommands::ToolsSubcommand;
-use julie::request_engine::{BindingResolver, RequestEngine, RequestFailure, RuntimeFactory};
+use julie::request_engine::RequestFailure;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -173,14 +171,24 @@ async fn run_tools_command(
             }
         }
         ToolsSubcommand::Replay(replay_args) => {
-            let registry_paths = julie::paths::RegistryPaths::default();
-            let binding_resolver =
-                BindingResolver::new(cli_workspace, true, registry_paths.clone());
-            let runtime_factory = Arc::new(RuntimeFactory::new(registry_paths));
-            let engine = Arc::new(RequestEngine::new(binding_resolver, runtime_factory));
-
-            let code = julie::cli_tools::replay::run_replay(engine, replay_args, false).await?;
-            std::process::exit(code);
+            match julie::cli_tools::replay::run_replay(
+                replay_args,
+                false,
+                flags.standalone,
+                cli_workspace,
+            )
+            .await
+            {
+                Ok(code) => std::process::exit(code),
+                Err(failure) => {
+                    if flags.json {
+                        write_stdout_safe(&format_failure_envelope(None, &failure));
+                    } else {
+                        eprintln!("Error: {}", failure.message);
+                    }
+                    std::process::exit(failure.exit_code());
+                }
+            }
         }
     }
 }

@@ -4,9 +4,15 @@ This document covers the files Julie writes outside the project tree and the
 operational checks useful when storage, indexing, or dashboard state looks
 wrong. The default runtime home is `$JULIE_HOME`, which defaults to `~/.julie`.
 
-Julie now serves MCP in-process over stdio. There is no background daemon,
-stdio adapter, daemon HTTP MCP endpoint, PID file, discovery file, port file, or
-token file in the current runtime.
+Julie runs one background machine service. It serves Streamable HTTP MCP at
+`/mcp`, the JSON tool API at `/api/<tool>`, and the dashboard at `/`. Running
+`julie-server` without arguments starts a stdio shim that connects to the service
+and starts it if needed. Use `julie-server service status|stop|restart` to inspect
+or control it.
+
+Named CLI tools, generic `tool` calls, and `tools replay` use that service by
+default, so they share its checkout owner and watcher. Use `--standalone` for
+an isolated CLI run with project-local `.julie/indexes/` storage.
 
 ## `$JULIE_HOME`
 
@@ -22,8 +28,7 @@ Rules:
 - The path is used as-is; `.julie` is not appended.
 - Empty or relative values are startup errors.
 - Every MCP client and shell that starts Julie must see the same value.
-- `JULIE_HOME` is separate from `JULIE_WORKSPACE`, which only chooses the
-  startup workspace root.
+- `JULIE_HOME` is separate from tool-level `workspace` selectors, which choose the checkout for a request.
 - Project logs stay under `<project>/.julie/logs/` and do not move with
   `JULIE_HOME`.
 
@@ -35,10 +40,13 @@ The machine service uses this layout:
 $JULIE_HOME/
 +-- registry.db
 +-- service.json                   # Runtime record: port, pid, token, version
++-- service.lock                   # OS-held singleton lock
++-- logs/                          # Machine service logs
 +-- indexes/
     +-- <workspace_id>/
-        +-- db/
-        |   +-- symbols.db
+        +-- facts.sqlite
+        +-- facts.sqlite-wal        # SQLite runtime files
+        +-- facts.sqlite-shm
         +-- tantivy/
             +-- julie-search-compat.json
 ```
@@ -52,7 +60,7 @@ Each workspace owns its own SQLite database and Tantivy index under
 that workspace's database path; Julie does not query multiple workspaces from a
 single SQLite connection.
 
-The pinned `julie-extractors` v3.5.0 dependency provides 39 user-facing language and manifest formats
+The pinned `julie-extractors` v3.7.2 dependency provides 39 user-facing language and manifest formats
 across 42 parser inventory labels: Rust, C, C++, Go,
 `gomod`, `gosum`, Zig, TypeScript, JavaScript, HTML, CSS, Vue, QML, Python, Java,
 C#, VB.NET, PHP, Ruby, Swift, Kotlin, Dart, Elixir, Erlang, F#, Scala, Lua, R,
@@ -72,20 +80,33 @@ Its handler for a checkout is the only writer for that checkout:
   writes. Writes serialize through the in-process mutation gate
   (`crates/julie-core/src/workspace/mutation_gate.rs`).
 - There is no per-workspace lock file and no read-only session. `service.json`,
-  `registry.db`, and `indexes/<id>/{db,tantivy}` are the only durable files under
+  `service.lock`, `registry.db`, logs, and `indexes/<id>/{facts.sqlite,tantivy}` are the runtime files under
   `$JULIE_HOME`.
-- `symbols.db` is never migrated. A schema version other than
-  `LATEST_SCHEMA_VERSION` (32) or a `SEMANTIC_INDEX_ENGINE_VERSION` mismatch deletes
+- `facts.sqlite` is never migrated. A schema version other than
+  `FACTS_SCHEMA_VERSION` or a `SEMANTIC_INDEX_ENGINE_VERSION` mismatch deletes
   `indexes/<id>/` and reindexes. `registry.db` keeps its own small migrations.
 - `manage_workspace(operation="rebuild")` deletes `indexes/<id>/` and reindexes.
   `manage_workspace(operation="status")` reports every checkout: root, watcher,
   file/symbol/vector counts, database size, Tantivy state and age, last write.
   `GET /status` carries the same list under `checkouts`.
 - A new checkout of a registered repository seeds from its sibling:
-  `manage_workspace(operation="open", path=...)` copies the sibling's `symbols.db`
-  and `tantivy/`, rewrites the workspace id, and runs the incremental scan.
+  `manage_workspace(operation="open", path=...)` copies reusable blobs and fact rows by hash from the sibling, extracts missing
+  blobs, rebuilds `tantivy/`, and runs the incremental scan.
 - Pass the returned ID as `workspace` to scoped tools. `health`, `refresh`, and
   `remove` use `workspace_id`; global `list` and `status` use no selector.
+
+## Native Watch Limits
+
+When the OS refuses native watches because its per-user watch quota is exhausted,
+Julie logs `periodic workspace reconciliation enabled` and keeps the checkout
+current with its existing filtered repair scan. The scan runs immediately after
+the failure and every 30 seconds afterward. It honors current ignore rules,
+checks file contents, and handles additions, edits, and deletions.
+
+A watch-limit error while adding a new directory enables the same fallback.
+A running watcher status includes this reconciliation mode. Changes may take
+30 seconds to appear, and scans use more CPU than native notifications. The
+service keeps its normal mutation gate and waits for publication during shutdown.
 
 ## Semantic Sidecar
 
@@ -109,7 +130,7 @@ sidecar. On mismatch:
 
 1. The incompatible Tantivy directory is deleted and recreated empty.
 2. The workspace open path rebuilds the Tantivy projection from
-   `db/symbols.db`, which remains the source of truth.
+   `facts.sqlite`, which remains the source of truth.
 3. The per-checkout mutation gate serializes the rebuild with other writers.
 
 Operator impact:
@@ -121,16 +142,30 @@ Operator impact:
 - To verify the path fired, check the project log for `recreating empty index`
   or `recreated empty during open; rebuilding projection`.
 
-If a Tantivy directory is corrupt but signatures still match, remove that
-workspace's `tantivy/` directory and restart the service, or run
-`manage_workspace(operation="rebuild")`.
+An index that cannot be opened is also recreated, then projected again from
+`facts.sqlite`. If repair still fails, stop the service before removing that
+workspace's `tantivy/` directory, then restart it. Use
+`manage_workspace(operation="rebuild")` to rebuild the entire checkout index.
 
 ## Dashboard
 
-`julie-server dashboard` starts a standalone local dashboard reader. It opens
+The service dashboard uses embedded templates by default. Open the URL with
+the service token once; it redirects to a clean URL and sets a dashboard-only
+read cookie for navigation, assets, and search. The cookie cannot authorize
+MCP, tool API calls, or shutdown.
+
+`julie-server workspace dashboard --foreground` starts a standalone local dashboard reader. It opens
 `$JULIE_HOME/registry.db` and per-workspace index files directly. The dashboard
 does not host MCP, mutate workspaces, refresh projects, or stream live server
 events.
+
+## Semantic coverage
+
+Lexical search and navigation work without the native semantic sidecar. Check
+workspace health for sidecar availability and vector coverage before relying
+on semantic related-symbol results. Source changes invalidate old vectors by
+content hash; semantic requests backfill missing vectors. Watcher updates do
+not immediately generate embeddings for every changed symbol.
 
 ## Moving Julie State
 

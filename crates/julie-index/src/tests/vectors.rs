@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use julie_core::embeddings_contract::{SemanticMode, TaggedQueryEmbedding};
 use julie_core::workspace::mutation_gate::{MutationGuard, Registry};
@@ -285,6 +285,62 @@ fn store_vectors_then_publish_serves_a_bound_set_that_survives_apply() {
 
     let reopened = CheckoutStore::open(&dir.path().join("index"), dir.path()).unwrap();
     assert_eq!(reopened.current().vectors().len(), 1);
+}
+
+#[test]
+fn publish_vectors_does_not_replace_a_newer_graph_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let store =
+        std::sync::Arc::new(CheckoutStore::open(&dir.path().join("index"), dir.path()).unwrap());
+    store
+        .apply(
+            &[PathChange::Upsert {
+                path: "sample.py".to_string(),
+                bytes: b"def original_app():\n    return 1\n".to_vec(),
+                language: "python".to_string(),
+            }],
+            &guard(),
+        )
+        .unwrap();
+    let initial = store.current();
+    let rows = named_rows(&initial, &[("original_app", unit(0))]);
+    store.set_encoder(&small_encoder()).unwrap();
+    store.store_vectors("enc-test", &rows).unwrap();
+
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    store.pause_vector_publication_after_graph_capture_for_test(std::sync::Arc::clone(&barrier));
+    let publisher_store = std::sync::Arc::clone(&store);
+    let publisher = std::thread::spawn(move || publisher_store.publish_vectors());
+    barrier.wait();
+
+    let updater_store = std::sync::Arc::clone(&store);
+    let (applied_tx, applied_rx) = std::sync::mpsc::channel();
+    let updater = std::thread::spawn(move || {
+        let result = updater_store.apply(
+            &[PathChange::Upsert {
+                path: "sample.py".to_string(),
+                bytes: b"def replacement_app():\n    return 2\n\ndef second_app():\n    return 3\n"
+                    .to_vec(),
+                language: "python".to_string(),
+            }],
+            &guard(),
+        );
+        applied_tx.send(result.is_ok()).unwrap();
+        result.unwrap();
+    });
+    let applied_before_release = applied_rx.recv_timeout(Duration::from_secs(1));
+    barrier.wait();
+
+    publisher.join().unwrap().unwrap();
+    updater.join().unwrap();
+
+    assert!(applied_before_release.is_err());
+    let latest = store.current();
+    assert_eq!(latest.graph().len(), 2);
+    assert_eq!(latest.searcher().num_docs(), 3);
+    assert_eq!(latest.graph().find_by_name("replacement_app").len(), 1);
+    assert_eq!(latest.graph().find_by_name("second_app").len(), 1);
+    assert!(latest.graph().find_by_name("original_app").is_empty());
 }
 
 #[test]

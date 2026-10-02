@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Match tag, package, and release notes
         shell: bash
@@ -71,7 +71,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.97.0
@@ -133,7 +133,7 @@ jobs:
           python3 .github/scripts/verify-release-archive.py "${ARCHIVE}" --sha256 "${ARCHIVE}.sha256" --version "${GITHUB_REF#refs/tags/v}" --sidecar-version "0.1.0" "${WINDOWS[@]}"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.ARCHIVE }}
           path: |
@@ -151,10 +151,10 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
 
@@ -261,7 +261,7 @@ jobs:
           cd plugin
           git checkout --detach "${{ needs.update-plugin.outputs.published_sha }}"
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22.5.0
       - name: Verify manifests, archives, hooks, and instructions

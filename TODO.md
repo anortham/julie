@@ -1,28 +1,25 @@
 # TODO
 
-Julie is retired (see [README](README.md)); every item below is **wontfix by policy** as of 2026-07-28.
-The list is preserved as a record for anyone still running the final release line.
+Operational fixes and extractor updates continue. The historical reports below
+refer to v7.15.3 and need reproduction against the current machine service before
+being treated as current defects.
 
-## Bugs (found by Eros CT acceptance run, 2026-07-02, at v7.15.3 HEAD a12aad88) — wontfix
+## Bugs (found by Eros CT acceptance run, 2026-07-02, at v7.15.3 HEAD a12aad88) — historical reports
 
-- [ ] **`one_sidecar_serves_three_sessions` fails under any non-default TMPDIR** -- deterministic,
-  cohort-independent: `TMPDIR=$(mktemp -d) cargo test --lib -- --exact 'tests::registry::embedding_host_multi_session::unix::one_sidecar_serves_three_sessions'`
-  fails with "embedding-host did not become live within 15s" (embedding_host_multi_session.rs:193);
-  passes with the login-default TMPDIR. Likely the host and client resolve temp differently
-  (env temp vs darwin-user-temp), so the liveness/socket rendezvous never matches. **This is a
-  product bug, not just a test bug** -- any user with a custom TMPDIR would hit it.
+- [x] **Historical embedding-host TMPDIR failure** -- the embedding-host broker and
+  its rendezvous test were removed. The current service starts the native sidecar
+  directly over stdio; this report does not describe the current architecture.
 - [ ] **`test_all_dashboard_pages_return_200` is cohort-dependent** -- passes alone and in the full
   suite, but deterministically fails (GET / returns 500, metrics.rs:15) when run in a specific
   ~120-test cohort, with default env. Some test in that cohort poisons shared state. Repro cohort:
   the `--exact` filter list is in the Eros CT artifact
   (`~/.eros/workspaces/workspace_528d4264a7e9bdc41915c0f2/ct-build/ct_project_9251b26698b3a909c6f61dcc/TestResults/run-b85f171b*.cargo.log`,
   invocation at log line 2205).
-- [ ] **Test suite writes into the repository while running** -- `.julie/indexes/**` (tantivy
-  segments), `.julie/config/julie.toml`, and fixture-workspace mutations
-  (`fixtures/test-workspaces/tiny-reference/src/helper.rs`, `tiny-primary/.julie/**`). Under any
-  file-watcher-driven CI/CT, each run generates "source changed" events and re-triggers itself in
-  an infinite loop (observed live: 4 consecutive full-suite runs). Tests should write only to
-  temp/target, or the write paths need documenting so watchers can exclude them.
+- [x] **Workspace fixtures were modified while testing** -- target-workspace and
+  isolation tests now copy their fixture trees into marked temporary roots.
+  Their focused tests pass without modifying tracked fixture sources. Dogfood
+  snapshots intentionally remain under ignored `fixtures/databases/`; CI watchers
+  should exclude `.julie/`, `target/`, and generated fixture databases.
 
 ## Enhancements
 

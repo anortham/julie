@@ -9,10 +9,11 @@
 #[cfg(test)]
 mod target_workspace_tests {
     use crate::handler::JulieServerHandler;
-    use crate::tests::helpers::workspace::get_fixture_path;
+    use crate::tests::helpers::workspace::copy_fixture_workspace;
     use crate::tools::search::FastSearchTool;
     use crate::tools::workspace::ManageWorkspaceTool;
     use anyhow::Result;
+    use std::path::Path;
     use std::sync::atomic::Ordering;
 
     fn extract_text_from_result(result: &crate::mcp_compat::CallToolResult) -> String {
@@ -40,10 +41,11 @@ mod target_workspace_tests {
 
     /// Setup test workspaces using fixtures.
     /// Returns `(primary_workspace_id, target_workspace_id)`.
-    async fn setup_test_workspaces(handler: &JulieServerHandler) -> Result<(String, String)> {
-        let primary_path = get_fixture_path("tiny-primary");
-        let target_path = get_fixture_path("tiny-reference");
-
+    async fn setup_test_workspaces(
+        handler: &JulieServerHandler,
+        primary_path: &Path,
+        target_path: &Path,
+    ) -> Result<(String, String)> {
         // Index primary workspace
         let index_primary = ManageWorkspaceTool {
             operation: "index".to_string(),
@@ -85,15 +87,10 @@ mod target_workspace_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    #[serial_test::file_serial(shared_test_workspace_fixtures)] // Shared fixture roots require one cross-process lane.
     async fn test_target_workspace_end_to_end() -> Result<()> {
-        use crate::tests::helpers::cleanup::atomic_cleanup_julie_dir;
-
-        // CLEANUP: Atomic cleanup of .julie directories from previous test runs
-        let primary_path = get_fixture_path("tiny-primary");
-        let target_path = get_fixture_path("tiny-reference");
-        atomic_cleanup_julie_dir(&primary_path)?;
-        atomic_cleanup_julie_dir(&target_path)?;
+        let fixtures = tempfile::tempdir()?;
+        let primary_path = copy_fixture_workspace("tiny-primary", fixtures.path())?;
+        let target_path = copy_fixture_workspace("tiny-reference", fixtures.path())?;
 
         // Initialize handler with primary fixture
         let handler = JulieServerHandler::new_for_test().await?;
@@ -102,8 +99,8 @@ mod target_workspace_tests {
             .initialize_workspace_with_force(Some(primary_path.to_string_lossy().to_string()), true)
             .await?;
 
-        // Setup both workspaces using fixtures
-        let (primary_id, target_id) = setup_test_workspaces(&handler).await?;
+        let (primary_id, target_id) =
+            setup_test_workspaces(&handler, &primary_path, &target_path).await?;
 
         // Search primary workspace - should find PRIMARY_WORKSPACE_MARKER
         let search_primary = FastSearchTool {
@@ -187,24 +184,13 @@ mod target_workspace_tests {
              `reference_marker_function` (isolation verification): \n{cross_response}"
         );
 
-        // NOTE: No cleanup needed at end - next test cleans up at beginning
-        // This avoids Windows file locking issues (OS error 32)
-
         Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    #[serial_test::file_serial(shared_test_workspace_fixtures)] // Shared fixture roots require one cross-process lane.
     async fn test_invalid_target_workspace_id_error() -> Result<()> {
-        use crate::tests::helpers::cleanup::atomic_cleanup_julie_dir;
-
-        unsafe {
-            std::env::set_var("JULIE_SKIP_SEARCH_INDEX", "1");
-        }
-
-        // Use fixture path and cleanup BEFORE test
-        let workspace_path = get_fixture_path("tiny-primary");
-        atomic_cleanup_julie_dir(&workspace_path)?;
+        let fixtures = tempfile::tempdir()?;
+        let workspace_path = copy_fixture_workspace("tiny-primary", fixtures.path())?;
 
         let handler = JulieServerHandler::new_for_test().await?;
         handler
@@ -256,24 +242,16 @@ mod target_workspace_tests {
             response
         );
 
-        // NOTE: No cleanup needed at end - next test cleans up at beginning
-        // This avoids Windows file locking issues (OS error 32)
-
         Ok(())
     }
 
-    /// Test that workspace filtering works correctly for searches
-    /// Refactored from semantic search test to use text search (faster, no embeddings needed)
-    ///
-    /// NOTE: This test has isolation issues when run with the other target-workspace tests.
-    /// It works on its own and has overlapping coverage with `test_target_workspace_end_to_end`.
-    /// TODO: Fix test isolation by using completely separate fixture directories per test.
+    /// Test that workspace filtering works correctly for searches.
+    /// Refactored from semantic search test to use text search (faster, no embeddings needed).
     #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "Test isolation issue - passes alone, fails when run with other tests"]
     async fn test_workspace_filtering() -> Result<()> {
-        // Initialize handler with primary fixture
-        let primary_path = get_fixture_path("tiny-primary");
-        let reference_path = get_fixture_path("tiny-reference");
+        let fixtures = tempfile::tempdir()?;
+        let primary_path = copy_fixture_workspace("tiny-primary", fixtures.path())?;
+        let reference_path = copy_fixture_workspace("tiny-reference", fixtures.path())?;
 
         let handler = JulieServerHandler::new_for_test().await?;
         // CRITICAL: Use force=true to prevent detect_and_load from walking up to parent .julie/
@@ -352,13 +330,10 @@ mod target_workspace_tests {
     /// This verifies the fix for INCOMPLETE_IMPLEMENTATIONS.md Issue #2:
     /// Target-workspace orphan cleanup must open the correct database to clean up deleted files.
     #[tokio::test(flavor = "multi_thread")]
-    #[serial_test::file_serial(shared_test_workspace_fixtures)] // Shared fixture roots require one cross-process lane.
     async fn test_target_workspace_orphan_cleanup() -> Result<()> {
-        // CLEANUP: Remove any stale .julie directories from previous test runs to prevent FTS5 corruption
-        let primary_path = get_fixture_path("tiny-primary");
-        let target_path = get_fixture_path("tiny-reference");
-        let _ = std::fs::remove_dir_all(primary_path.join(".julie"));
-        let _ = std::fs::remove_dir_all(target_path.join(".julie"));
+        let fixtures = tempfile::tempdir()?;
+        let primary_path = copy_fixture_workspace("tiny-primary", fixtures.path())?;
+        let target_path = copy_fixture_workspace("tiny-reference", fixtures.path())?;
 
         // Initialize handler with primary fixture
         let handler = JulieServerHandler::new_for_test().await?;
@@ -366,8 +341,8 @@ mod target_workspace_tests {
             .initialize_workspace_with_force(Some(primary_path.to_string_lossy().to_string()), true)
             .await?;
 
-        // Setup both workspaces using fixtures
-        let (_primary_id, reference_id) = setup_test_workspaces(&handler).await?;
+        let (_primary_id, reference_id) =
+            setup_test_workspaces(&handler, &primary_path, &target_path).await?;
 
         // Verify initial files are indexed in the target workspace.
         let initial_search = FastSearchTool {
@@ -391,18 +366,13 @@ mod target_workspace_tests {
             initial_response
         );
 
-        // Now simulate file deletion: delete helper.rs from the target workspace fixture.
-        let reference_path = get_fixture_path("tiny-reference");
-        let helper_file_path = reference_path.join("src").join("helper.rs");
-
-        // Create a backup and delete the file
-        let backup_content = std::fs::read_to_string(&helper_file_path)?;
+        let helper_file_path = target_path.join("src").join("helper.rs");
         std::fs::remove_file(&helper_file_path)?;
 
         // Re-index the target workspace to trigger orphan cleanup.
         let reindex_tool = ManageWorkspaceTool {
             operation: "index".to_string(),
-            path: Some(reference_path.to_string_lossy().to_string()),
+            path: Some(target_path.to_string_lossy().to_string()),
             force: Some(false), // Incremental mode should trigger orphan cleanup
             name: None,
             workspace_id: None,
@@ -433,9 +403,6 @@ mod target_workspace_tests {
 
         let deleted_result = search_deleted.call_tool(&handler).await?;
         let deleted_response = extract_text_from_result(&deleted_result);
-
-        // Restore the file for other tests
-        std::fs::write(&helper_file_path, backup_content)?;
 
         // Verify orphaned file was cleaned up from database
         assert!(

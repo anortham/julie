@@ -3,7 +3,7 @@
 use crate::handler::JulieServerHandler;
 use crate::registry::database::DaemonDatabase;
 use anyhow::Result;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tempfile::TempDir;
 
@@ -25,6 +25,32 @@ pub fn get_fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("fixtures/test-workspaces")
         .join(name)
+}
+
+/// Copy a workspace fixture into an isolated temporary root.
+pub fn copy_fixture_workspace(name: &str, temp_dir: &Path) -> Result<PathBuf> {
+    let source = get_fixture_path(name);
+    let destination = temp_dir.join(name);
+    copy_fixture_directory(&source, &destination)?;
+    mark_workspace_root(&destination);
+    Ok(destination)
+}
+
+fn copy_fixture_directory(source: &Path, destination: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(destination)?;
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        if entry.file_name() == ".julie" {
+            continue;
+        }
+        let target = destination.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_fixture_directory(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
 }
 
 /// Test handler whose indexes live in a temp daemon home instead of the repo.

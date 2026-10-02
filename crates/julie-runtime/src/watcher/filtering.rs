@@ -164,6 +164,14 @@ pub fn is_gitignored(path: &Path, gitignore: &Gitignore, workspace_root: &Path) 
         .is_ignore()
 }
 
+pub(crate) fn is_ignore_config_path(path: &Path, workspace_root: &Path) -> bool {
+    let Some(relative) = julie_core::paths::relative_within_workspace(path, workspace_root) else {
+        return false;
+    };
+    relative == Path::new(".julieignore")
+        || relative.file_name().and_then(|name| name.to_str()) == Some(".gitignore")
+}
+
 /// Returns true if `path` is under the configured JULIE_HOME and must be
 /// excluded from indexing. Resolving `RegistryPaths::try_new()` may fail
 /// (empty env, no home dir); we treat that as "no exclusion" since the

@@ -243,7 +243,7 @@ impl SourceEditCoordinator {
         journal.state = JournalState::Applied;
         let _ = journal.save(&journal_path);
 
-        self.publish_applied_paths(&applied_paths).await?;
+        let index_refresh_pending = self.publish_applied_paths(&applied_paths).await?;
 
         Ok(EditDisposition {
             edit_id: edit_id.to_string(),
@@ -251,24 +251,26 @@ impl SourceEditCoordinator {
             applied_paths,
             pending_paths: Vec::new(),
             conflicted_paths: Vec::new(),
-            index_refresh_pending: false,
+            index_refresh_pending,
         })
     }
 
     async fn publish_applied_paths(
         &self,
         applied_paths: &[PathBuf],
-    ) -> Result<(), SourceEditError> {
+    ) -> Result<bool, SourceEditError> {
         let (Some(store), Some(workspace_id)) = (&self.store, &self.workspace_id) else {
-            return Ok(());
+            return Ok(!applied_paths.is_empty());
         };
         if applied_paths.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let mut changes = Vec::with_capacity(applied_paths.len());
         for path in applied_paths {
-            let relative = path.to_string_lossy().replace('\\', "/");
             let full_path = self.resolve_path(path)?;
+            let relative =
+                julie_core::paths::to_relative_unix_style(&full_path, &self.canonical_root)
+                    .map_err(|error| SourceEditError::InvalidArguments(error.to_string()))?;
             let bytes = fs::read(&full_path)?;
             let language = detect_language_for_indexing(&full_path);
             changes.push(PathChange::Upsert {
@@ -281,7 +283,7 @@ impl SourceEditCoordinator {
         store
             .apply(&changes, &guard)
             .map_err(|error| SourceEditError::InvalidArguments(error.to_string()))?;
-        Ok(())
+        Ok(false)
     }
 
     pub async fn recover(
@@ -319,14 +321,19 @@ impl SourceEditCoordinator {
         if (action == RecoveryAction::Resume && journal.state == JournalState::Applied)
             || (action == RecoveryAction::Rollback && journal.state == JournalState::RolledBack)
         {
-            let applied_paths = journal.files.iter().map(|f| f.path.clone()).collect();
+            let applied_paths = journal
+                .files
+                .iter()
+                .map(|f| f.path.clone())
+                .collect::<Vec<_>>();
+            let index_refresh_pending = self.publish_applied_paths(&applied_paths).await?;
             return Ok(EditDisposition {
                 edit_id: edit_id.to_string(),
                 recovery_action: Some(action),
                 applied_paths,
                 pending_paths: Vec::new(),
                 conflicted_paths: Vec::new(),
-                index_refresh_pending: false,
+                index_refresh_pending,
             });
         }
 
@@ -416,13 +423,14 @@ impl SourceEditCoordinator {
                 let _ =
                     journal.record_file_state(path, JournalFileState::Conflicted, &journal_path);
             }
+            let index_refresh_pending = self.publish_applied_paths(&applied_paths).await?;
             let disposition = EditDisposition {
                 edit_id: edit_id.to_string(),
                 recovery_action: Some(action),
                 applied_paths,
                 pending_paths,
                 conflicted_paths,
-                index_refresh_pending: false,
+                index_refresh_pending,
             };
             return Err(SourceEditError::RecoveryConflict {
                 edit_id: edit_id.to_string(),
@@ -456,7 +464,7 @@ impl SourceEditCoordinator {
         };
         let _ = journal.save(&journal_path);
 
-        self.publish_applied_paths(&applied_paths).await?;
+        let index_refresh_pending = self.publish_applied_paths(&applied_paths).await?;
 
         let disposition = EditDisposition {
             edit_id: edit_id.to_string(),
@@ -464,7 +472,7 @@ impl SourceEditCoordinator {
             applied_paths,
             pending_paths,
             conflicted_paths,
-            index_refresh_pending: false,
+            index_refresh_pending,
         };
         let _ = journal.record_terminal_receipt(disposition.clone(), &journal_path);
 

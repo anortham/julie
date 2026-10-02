@@ -6,7 +6,7 @@ use notify::event::CreateKind;
 use notify::{Event, EventKind};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -67,6 +67,19 @@ async fn enqueue_change(
     });
 }
 
+async fn wait_for_condition(mut condition: impl FnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if condition() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn watcher_second_save_inside_debounce_window_indexes_latest_content() {
     let fixture = fixture();
@@ -84,6 +97,144 @@ async fn watcher_second_save_inside_debounce_window_indexes_latest_content() {
         ["second_version", "added_symbol"]
     );
     assert_eq!(fixture.store.current().searcher().num_docs(), 3);
+}
+
+#[tokio::test]
+async fn native_watch_limit_fallback_reconciles_same_second_changes_and_stops_cleanly() {
+    let mut fixture = fixture();
+    let source = fixture.root.path().join("source.rs");
+    let removed = fixture.root.path().join("removed.rs");
+    let timestamp = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    std::fs::write(&source, "fn original_symbol() {}\n").unwrap();
+    std::fs::write(&removed, "fn removed_symbol() {}\n").unwrap();
+    std::fs::File::open(&source)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(timestamp))
+        .unwrap();
+
+    fixture
+        .indexer
+        .fail_native_watch_with_limit_for_test(Duration::from_secs(1));
+    fixture.indexer.start_watching().await.unwrap();
+    assert!(fixture.indexer.is_running());
+    wait_for_condition(|| {
+        symbol_names(&fixture.store, "source.rs") == ["original_symbol"]
+            && symbol_names(&fixture.store, "removed.rs") == ["removed_symbol"]
+    })
+    .await;
+
+    std::fs::write(&source, "fn updated_symbol() {}\n").unwrap();
+    std::fs::File::open(&source)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(timestamp))
+        .unwrap();
+    std::fs::write(
+        fixture.root.path().join("created.rs"),
+        "fn created_symbol() {}\n",
+    )
+    .unwrap();
+    std::fs::remove_file(&removed).unwrap();
+    wait_for_condition(|| {
+        symbol_names(&fixture.store, "source.rs") == ["updated_symbol"]
+            && symbol_names(&fixture.store, "created.rs") == ["created_symbol"]
+            && symbol_names(&fixture.store, "removed.rs").is_empty()
+    })
+    .await;
+    fixture.indexer.stop().await.unwrap();
+    assert!(!fixture.indexer.is_running());
+}
+
+#[tokio::test]
+async fn runtime_watch_limit_fallback_reconciles_and_stops_cleanly() {
+    let mut fixture = fixture();
+    let source = fixture.root.path().join("source.rs");
+    let removed = fixture.root.path().join("removed.rs");
+    let timestamp = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    std::fs::write(&source, "fn original_symbol() {}\n").unwrap();
+    std::fs::write(&removed, "fn removed_symbol() {}\n").unwrap();
+    std::fs::File::open(&source)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(timestamp))
+        .unwrap();
+    enqueue(&fixture.indexer, source.clone()).await;
+    enqueue(&fixture.indexer, removed.clone()).await;
+    fixture.indexer.process_pending_changes().await.unwrap();
+
+    fixture
+        .indexer
+        .skip_native_registration_for_test(Duration::from_secs(1));
+    fixture.indexer.start_watching().await.unwrap();
+    std::fs::write(&source, "fn updated_symbol() {}\n").unwrap();
+    std::fs::File::open(&source)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(timestamp))
+        .unwrap();
+    std::fs::write(
+        fixture.root.path().join("created.rs"),
+        "fn created_symbol() {}\n",
+    )
+    .unwrap();
+    std::fs::remove_file(&removed).unwrap();
+    fixture.indexer.report_watch_limit_error_for_test();
+
+    wait_for_condition(|| {
+        symbol_names(&fixture.store, "source.rs") == ["updated_symbol"]
+            && symbol_names(&fixture.store, "created.rs") == ["created_symbol"]
+            && symbol_names(&fixture.store, "removed.rs").is_empty()
+    })
+    .await;
+
+    std::fs::write(&source, "fn periodic_symbol() {}\n").unwrap();
+    std::fs::File::open(&source)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(timestamp))
+        .unwrap();
+    wait_for_condition(|| symbol_names(&fixture.store, "source.rs") == ["periodic_symbol"]).await;
+
+    fixture.indexer.stop().await.unwrap();
+    assert!(!fixture.indexer.is_running());
+}
+
+#[tokio::test]
+async fn watcher_rename_then_delete_clears_both_indexed_paths() {
+    let fixture = fixture();
+    let from = fixture.root.path().join("from.rs");
+    let to = fixture.root.path().join("to.rs");
+    std::fs::write(&from, "fn source_symbol() {}\n").unwrap();
+    std::fs::write(&to, "fn destination_symbol() {}\n").unwrap();
+    enqueue(&fixture.indexer, from.clone()).await;
+    enqueue(&fixture.indexer, to.clone()).await;
+    fixture.indexer.process_pending_changes().await.unwrap();
+
+    std::fs::remove_file(&to).unwrap();
+    std::fs::rename(&from, &to).unwrap();
+    std::fs::remove_file(&to).unwrap();
+    {
+        let mut queue = fixture.indexer.index_queue.lock().await;
+        crate::watcher::queue::enqueue_file_change(
+            &mut queue,
+            FileChangeEvent {
+                path: to.clone(),
+                change_type: FileChangeType::Renamed {
+                    from: from.clone(),
+                    to: to.clone(),
+                },
+                timestamp: SystemTime::now(),
+            },
+        );
+        crate::watcher::queue::enqueue_file_change(
+            &mut queue,
+            FileChangeEvent {
+                path: to,
+                change_type: FileChangeType::Deleted,
+                timestamp: SystemTime::now(),
+            },
+        );
+    }
+    fixture.indexer.process_pending_changes().await.unwrap();
+
+    assert!(symbol_names(&fixture.store, "from.rs").is_empty());
+    assert!(symbol_names(&fixture.store, "to.rs").is_empty());
 }
 
 #[tokio::test]
@@ -110,9 +261,11 @@ async fn watcher_overflow_rescan_reconciles_dropped_path() {
     let retained = fixture.root.path().join("retained.rs");
     std::fs::write(&retained, "fn retained_event() {}\n").unwrap();
     let event = Event::new(EventKind::Create(CreateKind::File)).add_path(retained);
+    let mut gitignore =
+        crate::watcher::filtering::build_gitignore_matcher(fixture.root.path()).unwrap();
     crate::watcher::events::process_file_system_event(
         &crate::watcher::filtering::build_supported_extensions(),
-        &crate::watcher::filtering::build_gitignore_matcher(fixture.root.path()).unwrap(),
+        &mut gitignore,
         fixture.root.path(),
         Arc::clone(&fixture.indexer.index_queue),
         event,

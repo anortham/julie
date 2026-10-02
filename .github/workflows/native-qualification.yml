@@ -31,7 +31,7 @@ jobs:
 
     steps:
       - name: Checkout candidate
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ inputs.ref || github.sha }}
 
@@ -136,7 +136,7 @@ jobs:
         run: .github/scripts/test-windows-executable-lock.ps1 -Archive $env:ARCHIVE -CandidateSha $env:CANDIDATE_SHA
 
       - name: Upload qualification archive and log
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: native-qualification-${{ matrix.target }}-${{ github.run_id }}
           path: |

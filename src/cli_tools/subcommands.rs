@@ -291,6 +291,9 @@ pub struct WorkspaceArgs {
     /// Path to workspace (used by: index, open, rebuild, status)
     #[arg(short = 'p', long)]
     pub path: Option<String>,
+    /// Registered workspace ID (used by: refresh, remove, health)
+    #[arg(long)]
+    pub workspace_id: Option<String>,
     /// Force complete re-indexing (used by: index, refresh, open)
     #[arg(long)]
     pub force: bool,

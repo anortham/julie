@@ -26,7 +26,12 @@ pub fn router(state: AppState, dashboard: Router) -> Router {
     Router::new()
         .route("/status", get(status))
         .route("/shutdown", post(shutdown))
-        .route("/api/{tool}", post(api_call))
+        .route(
+            "/api/{tool}",
+            post(api_call).layer(axum::extract::DefaultBodyLimit::max(
+                16 * 1024 * 1024 + 64 * 1024,
+            )),
+        )
         .nest_service(
             "/mcp",
             crate::service::mcp::mcp_service(Arc::clone(&state.engine)),
@@ -51,7 +56,7 @@ async fn shutdown(State(state): State<AppState>) -> Response {
 
 async fn track_mcp_activity(
     State(state): State<AppState>,
-    request: axum::extract::Request,
+    mut request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
     if !request.uri().path().starts_with("/mcp") {
@@ -63,14 +68,15 @@ async fn track_mcp_activity(
         .unwrap_or("mcp")
         .to_owned();
     let started = Instant::now();
-    state.status.begin();
+    let activity = state.status.activity();
+    request.extensions_mut().insert(activity.clone());
     let response = next.run(request).await;
     let outcome = if response.status().is_success() {
         "ok"
     } else {
         "error"
     };
-    state.status.end(
+    activity.finish(
         RequestRecord {
             tool,
             workspace_id: None,
@@ -90,6 +96,9 @@ async fn require_token(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
+    let query_token_is_valid = query
+        .get("token")
+        .is_some_and(|token| token.as_str() == state.token.as_ref());
     let presented = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -97,10 +106,101 @@ async fn require_token(
         .map(str::to_owned)
         .or_else(|| query.get("token").cloned());
     if presented.as_deref() == Some(&*state.token) {
+        if query_token_is_valid
+            && request.method() == axum::http::Method::GET
+            && request.uri().path() == "/"
+        {
+            return dashboard_cookie_response(&state.token);
+        }
+        next.run(request).await
+    } else if is_dashboard_cookie_request(&request) && has_dashboard_cookie(&headers, &state.token)
+    {
         next.run(request).await
     } else {
         (StatusCode::UNAUTHORIZED, r#"{"error":"unauthorized"}"#).into_response()
     }
+}
+
+const DASHBOARD_COOKIE_NAME: &str = "julie_dashboard_read";
+
+fn dashboard_cookie_value(token: &str) -> String {
+    blake3::hash(format!("julie-dashboard-read-v1:{token}").as_bytes())
+        .to_hex()
+        .to_string()
+}
+
+fn dashboard_cookie_response(token: &str) -> Response {
+    let cookie = format!(
+        "{DASHBOARD_COOKIE_NAME}={}; HttpOnly; SameSite=Strict; Path=/",
+        dashboard_cookie_value(token)
+    );
+    let mut response = (
+        StatusCode::SEE_OTHER,
+        [
+            (axum::http::header::LOCATION, "/"),
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+            (axum::http::header::REFERRER_POLICY, "no-referrer"),
+        ],
+    )
+        .into_response();
+    let Ok(cookie) = axum::http::HeaderValue::from_bytes(cookie.as_bytes()) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    response
+        .headers_mut()
+        .insert(axum::http::header::SET_COOKIE, cookie);
+    response
+}
+
+fn has_dashboard_cookie(headers: &HeaderMap, token: &str) -> bool {
+    let expected = dashboard_cookie_value(token);
+    headers
+        .get(axum::http::header::COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|cookies| {
+            cookies.split(';').any(|cookie| {
+                cookie.trim().split_once('=').is_some_and(|(name, value)| {
+                    name == DASHBOARD_COOKIE_NAME && value == expected.as_str()
+                })
+            })
+        })
+}
+
+fn is_dashboard_cookie_request(request: &axum::http::Request<axum::body::Body>) -> bool {
+    let path = request.uri().path();
+    if request.method() == &axum::http::Method::POST {
+        return path == "/search";
+    }
+    if request.method() != &axum::http::Method::GET && request.method() != &axum::http::Method::HEAD
+    {
+        return false;
+    }
+
+    matches!(
+        path,
+        "/" | "/status/live"
+            | "/projects"
+            | "/projects/statuses"
+            | "/projects/table"
+            | "/metrics"
+            | "/metrics/table"
+            | "/metrics/summary"
+            | "/search"
+            | "/search/analysis"
+    ) || path
+        .strip_prefix("/static/")
+        .is_some_and(|asset| !asset.is_empty())
+        || dashboard_parameter_path(path, "/projects/", "/detail")
+        || dashboard_parameter_path(path, "/intelligence/", "")
+        || dashboard_parameter_path(path, "/intelligence/", "/stories")
+        || dashboard_parameter_path(path, "/signals/", "")
+        || dashboard_parameter_path(path, "/signals/", "/summary")
+}
+
+fn dashboard_parameter_path(path: &str, prefix: &str, suffix: &str) -> bool {
+    path.strip_prefix(prefix)
+        .and_then(|remaining| remaining.strip_suffix(suffix))
+        .is_some_and(|parameter| !parameter.is_empty() && !parameter.contains('/'))
 }
 
 async fn status(State(state): State<AppState>) -> Json<Value> {
@@ -187,26 +287,124 @@ async fn checkouts(state: &AppState) -> Vec<CheckoutStatus> {
 async fn api_call(
     State(state): State<AppState>,
     Path(tool): Path<String>,
+    headers: HeaderMap,
     Json(mut arguments): Json<Map<String, Value>>,
 ) -> Response {
     let started = Instant::now();
-    state.status.begin();
-    let context = RequestContext::new(
-        RequestOrigin::Mcp,
-        Some(state.request_timeout),
-        tokio_util::sync::CancellationToken::new(),
-    );
-    let result = match crate::request_engine::types::take_semantic_mode(&mut arguments) {
-        Ok(semantics) => {
-            let request = ToolRequest::new(tool.clone(), arguments).with_semantics(semantics);
-            state.engine.execute(request, context).await
+    let activity = state.status.activity();
+    let envelope = match headers.get("X-Julie-Request-Envelope") {
+        None => Ok(false),
+        Some(value) if value.as_bytes() == b"1" => Ok(true),
+        Some(_) => Err(RequestFailure::invalid_arguments(
+            "X-Julie-Request-Envelope must be 1",
+        )),
+    };
+    let request = match &envelope {
+        Ok(true) => serde_json::from_value::<ToolRequest>(Value::Object(arguments))
+            .map_err(|error| {
+                RequestFailure::invalid_arguments(format!(
+                    "Invalid Julie request envelope: {error}"
+                ))
+            })
+            .and_then(|request| {
+                if request.name == tool {
+                    Ok(request)
+                } else {
+                    Err(RequestFailure::invalid_arguments(format!(
+                        "Tool request name '{}' does not match API route '{}'",
+                        request.name, tool
+                    )))
+                }
+            }),
+        Ok(false) => crate::request_engine::types::take_semantic_mode(&mut arguments)
+            .map(|semantics| ToolRequest::new(tool.clone(), arguments).with_semantics(semantics)),
+        Err(failure) => Err(failure.clone()),
+    };
+    let request_timeout = match &envelope {
+        Ok(true) => match headers.get("X-Julie-Request-Timeout-Ms") {
+            None => Ok(None),
+            Some(value) => value
+                .to_str()
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .map(|millis| Some(Duration::from_millis(millis)))
+                .ok_or_else(|| {
+                    RequestFailure::invalid_arguments(
+                        "X-Julie-Request-Timeout-Ms must be an unsigned integer",
+                    )
+                }),
+        },
+        Ok(false) => Ok(None),
+        Err(failure) => Err(failure.clone()),
+    };
+    let result = match (request, request_timeout) {
+        (Err(failure), _) | (_, Err(failure)) => Err(failure),
+        (Ok(request), Ok(explicit_timeout)) => {
+            let exempt = crate::handler::is_write_exempt(&request.name, Some(&request.arguments));
+            let timeout = explicit_timeout
+                .map(|timeout| state.request_timeout.min(timeout))
+                .or_else(|| (!exempt).then_some(state.request_timeout));
+            if timeout.is_some_and(|timeout| timeout.is_zero()) {
+                Err(RequestFailure::deadline_exceeded(
+                    "Request deadline exceeded",
+                ))
+            } else {
+                let cancellation = tokio_util::sync::CancellationToken::new();
+                let _cancel_on_drop = cancellation.clone().drop_guard();
+                let origin = if envelope.as_ref().is_ok_and(|is_typed| *is_typed) {
+                    RequestOrigin::Cli
+                } else {
+                    RequestOrigin::Mcp
+                };
+                let context = RequestContext::new(origin, timeout, cancellation.clone());
+                let deadline = context.deadline;
+                if exempt {
+                    let activity_ticket = activity.clone();
+                    let deadline_cancellation = cancellation.clone();
+                    let engine = Arc::clone(&state.engine);
+                    let result = tokio::spawn(async move {
+                        let _activity_ticket = activity_ticket;
+                        let _deadline_timer = timeout.map(|_| {
+                            let cancellation = deadline_cancellation.clone();
+                            tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+                                tokio::time::sleep_until(deadline).await;
+                                cancellation.cancel();
+                            }))
+                        });
+                        engine.execute(request, context).await
+                    })
+                    .await
+                    .map_err(|error| {
+                        RequestFailure::internal(format!("Tool execution task failed: {error}"))
+                    })
+                    .and_then(std::convert::identity);
+                    if timeout.is_some_and(|_| tokio::time::Instant::now() >= deadline) {
+                        Err(RequestFailure::deadline_exceeded(
+                            "Request deadline exceeded",
+                        ))
+                    } else {
+                        result
+                    }
+                } else {
+                    match tokio::time::timeout_at(deadline, state.engine.execute(request, context))
+                        .await
+                    {
+                        Ok(result) => result,
+                        Err(_) => {
+                            cancellation.cancel();
+                            Err(RequestFailure::deadline_exceeded(
+                                "Request deadline exceeded",
+                            ))
+                        }
+                    }
+                }
+            }
         }
-        Err(failure) => Err(failure),
     };
     let latency_ms = started.elapsed().as_millis();
     match result {
         Ok(reply) => {
-            state.status.end(
+            activity.finish(
                 RequestRecord {
                     tool,
                     workspace_id: reply.workspace_id.clone(),
@@ -219,7 +417,7 @@ async fn api_call(
             Json(reply).into_response()
         }
         Err(failure) => {
-            state.status.end(
+            activity.finish(
                 RequestRecord {
                     tool: tool.clone(),
                     workspace_id: None,

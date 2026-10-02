@@ -517,6 +517,131 @@ async fn edit_recovery_resume_is_idempotent_and_preserves_conflicts() {
 }
 
 #[tokio::test]
+async fn edit_recovery_republishes_index_on_terminal_retry_and_reports_pending_without_store() {
+    let fixture = EditRecoveryFixture::partially_applied().await;
+    fixture.recover("resume").await.unwrap();
+
+    let binding = fixture
+        .engine
+        .bindings
+        .resolve(None, Some(fixture.workspace_root.clone()), false)
+        .unwrap()
+        .unwrap();
+    let runtime = fixture
+        .engine
+        .runtimes
+        .loaded_runtime(&binding)
+        .await
+        .unwrap();
+    let store = runtime
+        .handler()
+        .checkout_store_for_workspace(&binding.workspace_id, &binding.root)
+        .await
+        .unwrap();
+    {
+        let guard = julie_core::workspace::mutation_gate::acquire_gate(&binding.workspace_id).await;
+        store
+            .apply(
+                &[julie_index::checkout_store::PathChange::Upsert {
+                    path: "src/file2.rs".to_string(),
+                    bytes: fixture.pending_old_bytes.as_bytes().to_vec(),
+                    language: "rust".to_string(),
+                }],
+                &guard,
+            )
+            .unwrap();
+    }
+    assert_eq!(store.current().file_text("src/file2.rs").unwrap(), None);
+
+    fixture.recover("resume").await.unwrap();
+    assert_eq!(
+        store
+            .current()
+            .file_text("src/file2.rs")
+            .unwrap()
+            .as_deref(),
+        Some("pub fn file_two() -> i32 { 200 }\n")
+    );
+
+    let coordinator =
+        crate::workspace_runtime::SourceEditCoordinator::new(fixture.workspace_root.clone())
+            .unwrap();
+    let disposition = coordinator
+        .recover(
+            &fixture.edit_id,
+            crate::workspace_runtime::edit_journal::RecoveryAction::Resume,
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(disposition.index_refresh_pending);
+}
+
+#[tokio::test]
+async fn edit_file_terminal_recovery_keeps_index_paths_relative_and_symbols_current() {
+    let fixture = AstEditFixture::two_files().await;
+    fixture
+        .execute(
+            "edit_file",
+            serde_json::json!({
+                "file_path": "src/a.rs",
+                "old_text": "first",
+                "new_text": "first_renamed",
+                "dry_run": false
+            }),
+        )
+        .await
+        .expect("edit_file must succeed");
+    let edit_id = std::fs::read_dir(&fixture.journal_dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    fixture
+        .execute(
+            "manage_workspace",
+            serde_json::json!({
+                "operation": "recover_edit",
+                "edit_id": edit_id,
+                "recovery_action": "resume"
+            }),
+        )
+        .await
+        .expect("terminal recovery must succeed");
+
+    let binding = fixture
+        .engine
+        .bindings
+        .resolve(None, Some(fixture.workspace_root.clone()), false)
+        .unwrap()
+        .unwrap();
+    let runtime = fixture
+        .engine
+        .runtimes
+        .loaded_runtime(&binding)
+        .await
+        .unwrap();
+    let store = runtime
+        .handler()
+        .checkout_store_for_workspace(&binding.workspace_id, &binding.root)
+        .await
+        .unwrap();
+    let facts = store.current().facts().unwrap();
+    let paths = facts.reader().paths().unwrap();
+    assert!(paths.iter().all(|row| Path::new(&row.path).is_relative()));
+    assert_eq!(paths.len(), 2);
+    let symbols = facts.reader().symbols_for_paths(&["src/a.rs"]).unwrap();
+    assert!(symbols.iter().any(|symbol| symbol.name == "first_renamed"));
+    assert!(!symbols.iter().any(|symbol| symbol.name == "first"));
+}
+
+#[tokio::test]
 async fn cancelled_follower_preflight_never_commits_after_request_exit() {
     let fixture = FollowerEditFixture::new().await;
     let initial_bytes = std::fs::read(fixture.file()).unwrap();

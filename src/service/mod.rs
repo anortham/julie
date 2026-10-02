@@ -87,6 +87,7 @@ impl ServiceApp {
 
     pub async fn serve(self, listener: tokio::net::TcpListener) -> anyhow::Result<()> {
         let port = listener.local_addr()?.port();
+        sweep_registry(self.config.registry_paths.clone()).await;
         self.state.engine.set_service_url(format!(
             "http://127.0.0.1:{port}/?token={}",
             self.state.token
@@ -99,8 +100,6 @@ impl ServiceApp {
             started_at: status::now_rfc3339(),
         };
         discovery::write_record(&self.config.registry_paths, &record)?;
-
-        tokio::spawn(sweep_registry(self.config.registry_paths.clone()));
 
         let shutdown = self.state.shutdown.clone();
         let maintenance = {
@@ -147,6 +146,7 @@ impl ServiceApp {
         if let Err(error) = maintenance.await {
             warn!("Runtime maintenance task failed to join: {error}");
         }
+        self.state.status.wait_for_idle().await;
         self.state.engine.runtimes.shutdown_all().await;
         let owned = discovery::read_record(&self.config.registry_paths)?
             .is_some_and(|r| r.pid == std::process::id());

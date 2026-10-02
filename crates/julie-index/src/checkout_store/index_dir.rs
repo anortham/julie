@@ -62,8 +62,34 @@ fn create(dir: &Path, expected: &Meta) -> Result<Index> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("create tantivy dir {}", dir.display()))?;
     let index = Index::create_in_dir(dir, create_schema())?;
-    std::fs::write(dir.join(META_FILE), serde_json::to_string_pretty(expected)?)?;
+    write_meta(dir, expected)?;
     Ok(index)
+}
+
+pub fn invalidate_meta(dir: &Path) -> Result<()> {
+    let path = dir.join(META_FILE);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => {
+            Err(error).with_context(|| format!("remove Tantivy metadata {}", path.display()))
+        }
+    }
+}
+
+pub fn restore_meta(dir: &Path) -> Result<()> {
+    write_meta(dir, &expected_meta())
+}
+
+fn write_meta(dir: &Path, meta: &Meta) -> Result<()> {
+    let path = dir.join(META_FILE);
+    let temp = dir.join(format!("{META_FILE}.tmp"));
+    let bytes = serde_json::to_vec_pretty(meta)?;
+    std::fs::write(&temp, bytes)
+        .with_context(|| format!("write Tantivy metadata {}", temp.display()))?;
+    std::fs::rename(&temp, &path)
+        .with_context(|| format!("publish Tantivy metadata {}", path.display()))?;
+    Ok(())
 }
 
 /// Open `dir` when its meta matches, else discard and create it empty.

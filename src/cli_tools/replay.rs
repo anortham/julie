@@ -13,21 +13,17 @@ use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use serde::Deserialize;
-use serde_json::Value;
-use tokio_util::sync::CancellationToken;
-
+use crate::cli::resolve_workspace_root;
+use crate::cli_tools::CliRequestExecutor;
 use crate::cli_tools::output::{
     format_failure_envelope, format_success_envelope, write_stdout_safe,
 };
 use crate::cli_tools::subcommands::ReplayArgs;
-use crate::request_engine::types::RequestContext;
-use crate::request_engine::{
-    RequestEngine, RequestFailure, RequestOrigin, SemanticMode, ToolRequest,
-};
+use crate::request_engine::{RequestFailure, SemanticMode, ToolRequest};
+use serde::Deserialize;
+use serde_json::Value;
 
 pub const MAX_REPLAY_INPUT_BYTES: usize = 16 * 1024 * 1024;
 
@@ -53,12 +49,14 @@ pub struct ReplayRequest {
     pub semantics: Option<SemanticMode>,
 }
 
-/// Run replay from args against a shared RequestEngine.
+/// Run replay through the machine service or standalone engine.
 pub async fn run_replay(
-    engine: Arc<RequestEngine>,
     args: &ReplayArgs,
     params_stdin: bool,
+    standalone: bool,
+    cli_workspace: Option<PathBuf>,
 ) -> Result<i32, RequestFailure> {
+    let started = Instant::now();
     if args.input == Path::new("-") && params_stdin {
         return Err(RequestFailure::invalid_arguments(
             "Cannot read replay input from stdin when --params-stdin is set",
@@ -91,6 +89,13 @@ pub async fn run_replay(
             "Replay input exceeds 16 MiB",
         ));
     }
+
+    let executor = CliRequestExecutor::new(
+        standalone,
+        Some(resolve_workspace_root(cli_workspace)),
+        crate::paths::RegistryPaths::default(),
+    )
+    .await?;
 
     let cursor = std::io::Cursor::new(input_bytes);
     let reader = BufReader::new(cursor);
@@ -178,10 +183,8 @@ pub async fn run_replay(
         };
 
         let timeout = Duration::from_millis(args.timeout_ms);
-        let context =
-            RequestContext::new(RequestOrigin::Cli, Some(timeout), CancellationToken::new());
 
-        match engine.execute(tool_request, context).await {
+        match executor.execute(tool_request, Some(timeout)).await {
             Ok(reply) => {
                 let exit_code = if reply.is_error() { 3 } else { 0 };
                 if exit_code != 0 && first_nonzero_exit_code.is_none() {
@@ -199,6 +202,10 @@ pub async fn run_replay(
         }
     }
 
+    eprintln!(
+        "{}",
+        super::render_execution_mode_evidence(executor.mode(), started.elapsed())
+    );
     Ok(first_nonzero_exit_code.unwrap_or(0))
 }
 

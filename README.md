@@ -4,22 +4,15 @@
 
 A cross-platform code intelligence server built in Rust, providing LSP-quality features across 39 user-facing language and manifest formats via the Model Context Protocol (MCP).
 
-## Retired
+## Project status
 
-Julie is retired as of 2026-07-28. No further development ships here, and the open items in
-[TODO.md](TODO.md) are wontfix by policy.
-[Miller](https://github.com/anortham/miller) (v1.14.0+) is the supported replacement; its
-[migration guide](https://github.com/anortham/miller/blob/main/docs/migration-from-julie.md) covers the
-tool-by-tool mapping, verification steps, and rollback.
+Julie remains available for users who prefer its search and navigation tools.
+The current source is v8.0.0, with a machine service, stdio shim, and native
+semantic sidecar. Operational fixes and extractor updates continue here.
 
-**v7.18.1 is a maintenance release, not a resumption of development.** The pinned extractor is now
-julie-extractors v2.34.3 so the final release line picks up upstream extraction work, including
-narrower Python, Scala, and Elixir test-role evidence. Nothing further is planned.
-
-Support window: existing releases and this repository remain available as-is, indefinitely, with no
-support. Keep Julie configured as a rollback option only for as long as your own Miller verification
-needs it. Extraction development continues upstream in
-[julie-extractors](https://github.com/anortham/julie-extractors).
+[Miller](https://github.com/anortham/miller) and
+code-kb are alternatives; migrating is optional.
+See [operations and triage](docs/OPERATIONS.md) for service and storage checks.
 
 ## Why Julie?
 
@@ -47,7 +40,7 @@ The key difference from simpler code indexing tools: Julie doesn't just extract 
 - **Machine service + stdio shim** — single background service per machine serving Streamable HTTP at `/mcp`, JSON API at `/api/<tool>`, and dashboard at `/`, with a zero-config stdio shim
 - **One writer per checkout** — the service's handler for a checkout is its only index writer; sessions share the service's memory and caches
 - **Shared registry and indexes** — `$JULIE_HOME/registry.db` plus `$JULIE_HOME/indexes/` keep related workspaces available across sessions
-- **Unified RequestEngine & Complete CLI** — All 12 tools operate as first-class CLI subcommands and via generic `tool <name>` with identical access classification, workspace binding, and safety checks as MCP. Includes zero-warmup discovery (`tools list`, `tools schema`) and serial batch replay (`tools replay`).
+- **Unified RequestEngine & Complete CLI** — All 10 tools operate as first-class CLI subcommands and via generic `tool <name>` with identical access classification, workspace binding, and safety checks as MCP. Includes zero-warmup discovery (`tools list`, `tools schema`) and serial batch replay (`tools replay`).
 - **Date-Versioned MCP Protocol `2026-07-28`** — Supports modern Model Context Protocol date-versioned revision `2026-07-28` as primary with direct first-message `tools/call` without handshake, alongside full backward compatibility for `2025-11-25`.
 
 ### Performance Characteristics

@@ -13,6 +13,7 @@ use crate::cli_tools::{
     CliExecutionMode, CliToolCommand, bootstrap_standalone_handler, render_execution_mode_evidence,
     run_cli_tool,
 };
+use clap::Parser;
 
 // ---------------------------------------------------------------------------
 // CliExecutionMode display
@@ -154,6 +155,7 @@ fn test_workspace_args_tool_name() {
     let args = WorkspaceArgs {
         operation: "index".into(),
         path: None,
+        workspace_id: None,
         force: false,
         foreground: false,
         edit_id: None,
@@ -388,6 +390,7 @@ fn test_workspace_to_tool_args_with_force() {
     let args = WorkspaceArgs {
         operation: "index".into(),
         path: Some("/code/project".into()),
+        workspace_id: None,
         force: true,
         foreground: false,
         edit_id: None,
@@ -398,6 +401,21 @@ fn test_workspace_to_tool_args_with_force() {
     assert_eq!(json["path"], "/code/project");
     assert_eq!(json["force"], true);
     assert!(json.get("name").is_none());
+}
+
+#[test]
+fn test_workspace_refresh_preserves_explicit_workspace_id() {
+    let args = WorkspaceArgs::try_parse_from([
+        "workspace",
+        "refresh",
+        "--workspace-id",
+        "project_abcdef12",
+    ])
+    .expect("workspace refresh should accept an explicit workspace ID");
+
+    let json = args.to_tool_args().unwrap();
+    assert_eq!(json["operation"], "refresh");
+    assert_eq!(json["workspace_id"], "project_abcdef12");
 }
 
 #[test]
@@ -608,6 +626,7 @@ fn workspace_args(operation: &str, path: Option<&std::path::Path>) -> WorkspaceA
     WorkspaceArgs {
         operation: operation.into(),
         path: path.map(|p| p.to_string_lossy().to_string()),
+        workspace_id: None,
         force: false,
         foreground: false,
         edit_id: None,
@@ -670,6 +689,7 @@ fn test_workspace_dashboard_is_not_available_from_one_shot_cli_wrapper() {
     let args = WorkspaceArgs {
         operation: "dashboard".into(),
         path: None,
+        workspace_id: None,
         force: false,
         foreground: false,
         edit_id: None,

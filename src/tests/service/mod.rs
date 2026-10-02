@@ -1,6 +1,7 @@
 mod budget;
 mod client;
 mod control;
+mod dashboard_auth;
 mod durable_roots;
 mod http_api;
 mod mcp_http;

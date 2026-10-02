@@ -162,16 +162,35 @@ async fn service_shutdown_joins_maintenance_watchers_and_embedding_writers() {
 #[tokio::test]
 async fn dashboard_root_requires_token_and_renders_html() {
     let running = Running::start(None).await;
-    let anon = running
-        .client()
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let anon = client
         .get(format!("{}/", running.base))
         .send()
         .await
         .unwrap();
     assert_eq!(anon.status(), 401);
-    let page = running
-        .client()
+    let bootstrap = client
         .get(format!("{}/?token={}", running.base, running.token))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bootstrap.status(), 303);
+    assert_eq!(bootstrap.headers().get("location").unwrap(), "/");
+    let cookie = bootstrap
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let page = client
+        .get(format!("{}/", running.base))
+        .header(reqwest::header::COOKIE, cookie)
         .send()
         .await
         .unwrap();
@@ -235,4 +254,44 @@ fn service_lock_allows_only_one_owner_and_releases_on_drop() {
 
     drop(first);
     assert!(crate::service::acquire_service_lock(&paths).is_ok());
+}
+
+#[tokio::test]
+async fn service_shutdown_waits_for_detached_request_activity() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = RegistryPaths::with_home(home.path().to_path_buf());
+    let app = ServiceApp::new(ServiceConfig {
+        idle: None,
+        registry_paths: paths.clone(),
+    })
+    .unwrap();
+    let status = app.state().status.clone();
+    let shutdown = app.state().shutdown.clone();
+    let activity = status.activity();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut task = tokio::spawn(app.serve(listener));
+    super::http_api::wait_for_record(&paths).await;
+
+    shutdown.cancel();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), &mut task)
+            .await
+            .is_err()
+    );
+    assert!(
+        crate::service::discovery::read_record(&paths)
+            .unwrap()
+            .is_some()
+    );
+    drop(activity);
+    tokio::time::timeout(std::time::Duration::from_secs(3), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(
+        crate::service::discovery::read_record(&paths)
+            .unwrap()
+            .is_none()
+    );
 }

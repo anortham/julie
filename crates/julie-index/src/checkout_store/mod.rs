@@ -75,6 +75,10 @@ pub struct CheckoutStore {
     vectors: Mutex<Arc<VectorSet>>,
     last_write_at: Mutex<Option<SystemTime>>,
     current: RwLock<Arc<Snapshot>>,
+    #[cfg(test)]
+    fail_next_tantivy_write_for_test: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    vector_publish_barrier: Mutex<Option<Arc<std::sync::Barrier>>>,
 }
 
 fn open_facts(path: &Path) -> Result<FactsStore> {
@@ -157,6 +161,10 @@ impl CheckoutStore {
             vectors: Mutex::new(vectors),
             last_write_at: Mutex::new(None),
             current: RwLock::new(Arc::new(snapshot)),
+            #[cfg(test)]
+            fail_next_tantivy_write_for_test: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            vector_publish_barrier: Mutex::new(None),
         })
     }
 
@@ -168,10 +176,17 @@ impl CheckoutStore {
         Arc::clone(&self.current.read().unwrap_or_else(|p| p.into_inner()))
     }
 
+    #[cfg(test)]
+    pub(crate) fn fail_next_tantivy_write_for_test(&self) {
+        self.fail_next_tantivy_write_for_test
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
     /// Write facts, derive the next graph, re-project the changed paths,
     /// commit, and publish. Readers holding the previous snapshot are unaffected.
     pub fn apply(&self, changes: &[PathChange], guard: &MutationGuard<'_>) -> Result<Applied> {
-        self.rebuild_tantivy_if_needed(guard)?;
+        let _writes = self.writes.lock().unwrap_or_else(|p| p.into_inner());
+        self.rebuild_tantivy_if_needed_locked(guard)?;
         let mut latest: HashMap<&str, Option<(&[u8], &str)>> = HashMap::new();
         for change in changes {
             match change {
@@ -198,6 +213,10 @@ impl CheckoutStore {
             .map(|(p, _)| p.to_string())
             .collect();
 
+        if !latest.is_empty() {
+            self.invalidate_tantivy_projection()?;
+        }
+
         let (applied, graph) = {
             let mut facts = self.facts.lock().unwrap_or_else(|p| p.into_inner());
             let applied = FactsWriter::new(&mut facts, &self.extractor, self.normalization.clone())
@@ -221,35 +240,52 @@ impl CheckoutStore {
             Ok(())
         })?;
         self.publish(graph)?;
+        if !latest.is_empty() {
+            self.restore_tantivy_metadata()?;
+            self.set_tantivy_state(TantivyState::Present);
+        }
         *self.last_write_at.lock().unwrap_or_else(|p| p.into_inner()) = Some(SystemTime::now());
         Ok(applied)
     }
 
     /// Re-project every path from facts when the Tantivy directory was absent,
     /// stale, or empty while facts has paths. Returns whether a rebuild ran.
-    pub fn rebuild_tantivy_if_needed(&self, _guard: &MutationGuard<'_>) -> Result<bool> {
+    pub fn rebuild_tantivy_if_needed(&self, guard: &MutationGuard<'_>) -> Result<bool> {
+        let _writes = self.writes.lock().unwrap_or_else(|p| p.into_inner());
+        self.rebuild_tantivy_if_needed_locked(guard)
+    }
+
+    fn rebuild_tantivy_if_needed_locked(&self, _guard: &MutationGuard<'_>) -> Result<bool> {
         let graph = Arc::clone(self.current().graph());
         if !self.needs_rebuild(&graph) {
             return Ok(false);
         }
-        info!(root = %self.root.display(), paths = graph.paths().len(), "rebuilding tantivy from facts");
+        self.invalidate_tantivy_projection()?;
         self.set_tantivy_state(TantivyState::Building);
-        let paths = self
-            .facts
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .reader()
-            .paths()?;
-        self.write_documents(|writer| {
-            writer.delete_all_documents()?;
-            for row in &paths {
-                if let Some(bytes) = read_verified(&self.root, &row.path, &row.blob_hash) {
-                    self.add_path_documents(writer, &graph, &row.path, &row.language, &bytes)?;
+        let result = (|| {
+            let (graph, paths) = {
+                let facts = self.facts.lock().unwrap_or_else(|p| p.into_inner());
+                let reader = facts.reader();
+                (Arc::new(Graph::load(&reader, None)?), reader.paths()?)
+            };
+            info!(root = %self.root.display(), paths = graph.paths().len(), "rebuilding tantivy from facts");
+            self.write_documents(|writer| {
+                writer.delete_all_documents()?;
+                for row in &paths {
+                    if let Some(bytes) = read_verified(&self.root, &row.path, &row.blob_hash) {
+                        self.add_path_documents(writer, &graph, &row.path, &row.language, &bytes)?;
+                    }
                 }
-            }
+                Ok(())
+            })?;
+            self.publish(graph)?;
+            self.restore_tantivy_metadata()?;
             Ok(())
-        })?;
-        self.publish(graph)?;
+        })();
+        if let Err(error) = result {
+            self.set_tantivy_state(TantivyState::Stale);
+            return Err(error);
+        }
         self.set_tantivy_state(TantivyState::Present);
         Ok(true)
     }
@@ -257,12 +293,13 @@ impl CheckoutStore {
     /// Record the encoder whose vectors this store holds. A different identity
     /// deletes every stored vector and publishes an empty set.
     pub fn set_encoder(&self, encoder: &EncoderRow) -> Result<()> {
+        let _writes = self.writes.lock().unwrap_or_else(|p| p.into_inner());
         {
             let mut facts = self.facts.lock().unwrap_or_else(|p| p.into_inner());
             FactsWriter::new(&mut facts, &self.extractor, self.normalization.clone())
                 .set_encoder(encoder)?;
         }
-        self.publish_vectors()
+        self.publish_vectors_locked()
     }
 
     /// Append vector rows for `encoder_id`. Rows reach readers on the next
@@ -273,10 +310,41 @@ impl CheckoutStore {
             .store_vectors(encoder_id, rows)
     }
 
+    #[cfg(test)]
+    pub(crate) fn pause_vector_publication_after_graph_capture_for_test(
+        &self,
+        barrier: Arc<std::sync::Barrier>,
+    ) {
+        *self
+            .vector_publish_barrier
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(barrier);
+    }
+
+    #[cfg(test)]
+    fn wait_after_vector_graph_capture_for_test(&self) {
+        if let Some(barrier) = self
+            .vector_publish_barrier
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            barrier.wait();
+            barrier.wait();
+        }
+    }
+
     /// Reload every stored vector from facts, bind it to the current graph,
     /// and publish. O(vectors) SQLite reads; call once per embedding run.
     pub fn publish_vectors(&self) -> Result<()> {
+        let _writes = self.writes.lock().unwrap_or_else(|p| p.into_inner());
+        self.publish_vectors_locked()
+    }
+
+    fn publish_vectors_locked(&self) -> Result<()> {
         let graph = Arc::clone(self.current().graph());
+        #[cfg(test)]
+        self.wait_after_vector_graph_capture_for_test();
         let vectors = {
             let facts = self.facts.lock().unwrap_or_else(|p| p.into_inner());
             load_vectors(&facts, &graph)?
@@ -319,6 +387,21 @@ impl CheckoutStore {
             || (!graph.paths().is_empty() && self.reader.searcher().num_docs() == 0)
     }
 
+    fn invalidate_tantivy_projection(&self) -> Result<()> {
+        if let Some(dir) = &self.tantivy_dir {
+            index_dir::invalidate_meta(dir)?;
+        }
+        self.set_tantivy_state(TantivyState::Stale);
+        Ok(())
+    }
+
+    fn restore_tantivy_metadata(&self) -> Result<()> {
+        if let Some(dir) = &self.tantivy_dir {
+            index_dir::restore_meta(dir)?;
+        }
+        Ok(())
+    }
+
     fn set_tantivy_state(&self, state: TantivyState) {
         *self.tantivy_state.lock().unwrap_or_else(|p| p.into_inner()) = state;
     }
@@ -326,7 +409,13 @@ impl CheckoutStore {
     /// Run `write` on a fresh writer, commit, and release the writer before
     /// the next batch; then reload the reader.
     fn write_documents(&self, write: impl FnOnce(&mut IndexWriter) -> Result<()>) -> Result<()> {
-        let slot = self.writes.lock().unwrap_or_else(|p| p.into_inner());
+        #[cfg(test)]
+        if self
+            .fail_next_tantivy_write_for_test
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            anyhow::bail!("injected Tantivy write failure");
+        }
         let mut writer = self.index.writer(WRITER_HEAP_BYTES)?;
         let result =
             write(&mut writer).and_then(|()| writer.commit().map(|_| ()).map_err(Into::into));
@@ -334,7 +423,6 @@ impl CheckoutStore {
             writer.rollback()?;
         }
         drop(writer);
-        drop(slot);
         result?;
         self.reader.reload()?;
         Ok(())

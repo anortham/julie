@@ -149,9 +149,9 @@ target/debug/julie-server edit src/lib.rs --old-text "foo" --new-text "bar" --st
 
 ## One Writer Per Checkout and Source Edits
 
-The service's handler for a checkout is the only process that writes `symbols.db` or Tantivy for that checkout. Read queries run in the same process against the same handler, so there is no read-only session and no freshness gap to report between processes.
+The service's handler for a checkout is the only process that writes `facts.sqlite` or Tantivy for that checkout. Read queries run in the same process against the same handler, so there is no read-only session and no freshness gap to report between processes.
 
-- **Disposable indexes**: `symbols.db` is never migrated. A schema version other than `LATEST_SCHEMA_VERSION` (32) or a `SEMANTIC_INDEX_ENGINE_VERSION` mismatch deletes `indexes/<id>/` and reindexes. `manage_workspace(operation="rebuild")` does the same on demand.
+- **Disposable indexes**: `facts.sqlite` is never migrated. A schema version other than `FACTS_SCHEMA_VERSION` or a `SEMANTIC_INDEX_ENGINE_VERSION` mismatch deletes `indexes/<id>/` and reindexes. `manage_workspace(operation="rebuild")` does the same on demand.
 - **Source edits**: previews (`dry_run: true`) do zero writes and take zero locks. Apply acquires `<source_root>/.julie/locks/source-edit.lock`, validates file hashes, performs atomic journaled writes, and runs post-edit AST syntax validation.
 - **Idempotent Recovery**: If an edit is interrupted, `recover-edit` can be invoked from any process to `resume` or `rollback` the change deterministically:
   ```bash

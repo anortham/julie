@@ -1,6 +1,6 @@
 # Dependencies Management
 
-**Last Updated:** 2026-08-20
+**Last Updated:** 2026-10-02
 
 ## Tree-Sitter Dependencies
 
@@ -9,7 +9,7 @@ Tree-sitter parser output is a data contract for Julie. Parser dependencies are 
 Current baseline:
 
 - `tree-sitter = "0.26.11"` (core ABI)
-- `julie-extractors v2.34.3` is consumed as a pinned git dependency from [`anortham/julie-extractors`](https://github.com/anortham/julie-extractors); see the official [v2.21.0](https://github.com/anortham/julie-extractors/releases/tag/v2.21.0) (adds the Erlang and XML languages) and [v2.34.3](https://github.com/anortham/julie-extractors/releases/tag/v2.34.3) releases
+- `julie-extractors v3.7.2` is consumed as a pinned git dependency from [`anortham/julie-extractors`](https://github.com/anortham/julie-extractors); see the [v3.7.2 release](https://github.com/anortham/julie-extractors/releases/tag/v3.7.2).
 - Julie persists the upstream `source_regions`, `structural_facts`, and `complexity_metrics` domains through one normalized consumer path
 - Parser crate inventory and decisions live in `docs/TREE_SITTER_UPGRADES.md` (for context) and in the external repo's `Cargo.toml`
 - Parser metadata (`language_spec.rs`), capability coverage (`capabilities.json`), and golden fixtures all live in the external `anortham/julie-extractors` repo
@@ -17,8 +17,8 @@ Current baseline:
 Required parser-change workflow:
 
 1. Make the upgrade in the external `anortham/julie-extractors` repo; release a new tag there.
-2. Re-pin the `julie-extractors` git-dep in julie's `Cargo.toml` to the new tag.
-3. Sync `SEMANTIC_INDEX_ENGINE_VERSION` in `src/tools/workspace/indexing/engine_version.rs` to match the tag's `EXTRACTION_CONTRACT_VERSION`.
+2. Re-pin the `julie-extractors` git-dep in the root and consumer crates' `Cargo.toml` files to the new tag.
+3. Sync `SEMANTIC_INDEX_ENGINE_VERSION` in `crates/julie-facts/src/version.rs` to match the tag's `EXTRACTION_CONTRACT_VERSION`.
 4. Update `docs/TREE_SITTER_UPGRADES.md` with the decision and evidence (summary of what changed upstream).
 5. Run `cargo xtask test dev` in this repo. It contains the three extractor contract tests.
 

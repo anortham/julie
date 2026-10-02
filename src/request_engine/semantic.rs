@@ -537,7 +537,17 @@ impl SemanticRuntime for DefaultSemanticRuntime {
             None => {
                 let st = self.state.read().await;
                 if matches!(&*st, RuntimeProviderState::Disabled) {
-                    return Ok(SemanticReadiness::Disabled);
+                    return match mode {
+                        SemanticMode::Required => Err(RequestFailure::semantics_not_ready(
+                            "Semantic provider is disabled",
+                            serde_json::json!({
+                                "coverage": "missing",
+                                "reason": "PROVIDER_DISABLED",
+                                "recovery": "set JULIE_EMBEDDING_PROVIDER to auto or native"
+                            }),
+                        )),
+                        SemanticMode::Auto | SemanticMode::Off => Ok(SemanticReadiness::Disabled),
+                    };
                 }
                 let retryable = match &*st {
                     RuntimeProviderState::Degraded { retryable, .. } => *retryable,

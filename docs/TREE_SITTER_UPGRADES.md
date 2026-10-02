@@ -1,6 +1,6 @@
 # Tree-Sitter Upgrade Ledger
 
-Updated: 2026-07-18
+Updated: 2026-10-02
 
 Julie treats parser output as a data contract. A tree-sitter dependency upgrade is accepted only when every registry language still passes the production-path golden gate and the real-world parser contract.
 
@@ -59,6 +59,28 @@ three enrichment domains already present in the upstream contract:
   `complexity_metrics`; `fast_search`, `patterns`, and `deep_dive` expose those
   domains without embedding grammar-specific logic in the consumer.
 
+## `julie-extractors v3.7.2`
+
+Julie moves from `v3.5.0` to the latest upstream release, [tag `v3.7.2`](https://github.com/anortham/julie-extractors/releases/tag/v3.7.2), resolved at commit `4dda41777a2c70980176b592c0eb1bca9b54ea4b`.
+
+- Releases 3.6.0 through 3.7.1 add inferred type facts, receiver and reference
+  corrections, framework facts, regex branch-reset captures, and Python
+  inferred return types. The upstream extraction-output ledger records the
+  language-level changes and adds the corresponding contract markers.
+- Release 3.7.2 itself leaves extraction rules and parser dependencies
+  unchanged from 3.7.1. Its Windows path and artifact identity fixes are in the
+  standalone extractor CLI.
+- Since v3.5.0, the C# grammar pin moves to
+  `388c0e74f41a3f074f4bbc0f62aaf4e6ca48fffe`, and `tree-sitter-regex` moves
+  from crates.io to the upstream vendored fork `0.25.0-julie.1`.
+- Julie's semantic index engine version must match the v3.7.2 extraction
+  contract and tag. The changed engine version makes existing indexes rebuild
+  under Julie's existing mismatch policy.
+- Julie-side acceptance remains `cargo xtask test dev`; upstream parser goldens
+  and capability coverage run in the extractor repository.
+
+See the [upstream extraction-output ledger](https://github.com/anortham/julie-extractors/blob/v3.7.2/docs/contracts/extraction-output-changes.md).
+
 ## Parser Inventory
 
 | Parser | Previous locked | Current locked | Latest checked | Decision | Evidence |
@@ -66,7 +88,7 @@ three enrichment domains already present in the upstream contract:
 | `tree-sitter-bash` | `0.23.3` | `0.25.1` | `0.25.1` | upgraded | Golden gate passes after upgrade. |
 | `tree-sitter-c` | `0.24.2` | `0.24.2` | `0.24.2` | current | No newer crates.io release. |
 | `tree-sitter-cpp` | `0.23.4` | `0.23.4` | `0.23.4` | current | No newer crates.io release. |
-| `tree-sitter-c-sharp` | crates.io `0.23.5` | git `688cf95ae4c984638557dab73253bd66719bdd5c` (`0.23.5`) | owned fork | upgraded and pinned | C# 14 file-based app and compound-assignment evidence. |
+| `tree-sitter-c-sharp` | crates.io `0.23.5` | git `388c0e74f41a3f074f4bbc0f62aaf4e6ca48fffe` (`0.23.5`) | owned fork | upgraded and pinned | Current parser pin from `julie-extractors v3.7.2`. |
 | `tree-sitter-css` | `0.23.2` | `0.25.0` | `0.25.0` | upgraded | Golden gate passes after upgrade. |
 | `tree-sitter-dart` | `harper-tree-sitter-dart 0.0.5` | `0.2.0` | `0.2.0` | replaced and upgraded | Harper crate blocked core `0.26.8`; replacement passes golden gate. |
 | `tree-sitter-elixir` | `0.3.5` | `0.3.5` | `0.3.5` | current | No newer crates.io release. |
@@ -82,7 +104,7 @@ three enrichment domains already present in the upstream contract:
 | `tree-sitter-php` | `0.24.2` | `0.24.2` | `0.24.2` | current | No newer crates.io release. |
 | `tree-sitter-python` | `0.23.6` | `0.25.0` | `0.25.0` | upgraded | Golden gate passes after upgrade. |
 | `tree-sitter-r` | `1.2.0` | `1.3.0` | `1.3.0` | upgraded | Current-syntax fixture parses cleanly. |
-| `tree-sitter-regex` | `0.23.0` | `0.25.0` | `0.25.0` | upgraded | Golden gate passes after upgrade. |
+| `tree-sitter-regex` | `0.25.0` | vendored `0.25.0-julie.1` | upstream fork | replaced and pinned | Upstream vendored parser supports branch-reset captures. |
 | `tree-sitter-ruby` | `0.23.1` | `0.23.1` | `0.23.1` | current | No newer crates.io release. |
 | `tree-sitter-rust` | `0.24.2` | `0.24.2` | `0.24.2` | current | No newer crates.io release. |
 | `tree-sitter-scala` | `0.25.1` | `0.26.0` | `0.26.0` | upgraded | Golden gate passes after upgrade. |

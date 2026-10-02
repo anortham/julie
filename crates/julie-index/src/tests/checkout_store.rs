@@ -209,6 +209,124 @@ fn apply_change_keeps_the_old_snapshot_and_publishes_the_new_one() {
 }
 
 #[test]
+fn failed_projection_marks_stale_and_retries_committed_content_in_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let index_dir = dir.path().join("index");
+    let file = dir.path().join("main.py");
+    std::fs::write(&file, "def before_projection_failure():\n    return 1\n").unwrap();
+    let store = CheckoutStore::open(&index_dir, dir.path()).unwrap();
+    let guard = guard();
+    store
+        .apply(&[upsert(dir.path(), "main.py")], &guard)
+        .unwrap();
+
+    std::fs::write(&file, "def after_projection_failure():\n    return 2\n").unwrap();
+    store.fail_next_tantivy_write_for_test();
+    assert!(
+        store
+            .apply(&[upsert(dir.path(), "main.py")], &guard)
+            .is_err()
+    );
+
+    let facts = store.current().facts().unwrap();
+    let path = facts
+        .reader()
+        .paths()
+        .unwrap()
+        .into_iter()
+        .find(|path| path.path == "main.py")
+        .unwrap();
+    assert_eq!(
+        path.blob_hash,
+        blake3::hash(&std::fs::read(&file).unwrap())
+            .to_hex()
+            .to_string()
+    );
+    assert_eq!(store.status().tantivy, TantivyState::Stale);
+    assert!(!index_dir.join("tantivy/julie.meta.json").exists());
+
+    store
+        .apply(&[upsert(dir.path(), "main.py")], &guard)
+        .unwrap();
+
+    let snapshot = store.current();
+    assert_eq!(store.status().tantivy, TantivyState::Present);
+    assert_eq!(
+        symbol_names(&snapshot, "main.py"),
+        ["after_projection_failure"]
+    );
+    assert_eq!(
+        hits(&snapshot, "after_projection_failure"),
+        [hit("main.py", "after_projection_failure")]
+    );
+    assert!(hits(&snapshot, "before_projection_failure").is_empty());
+    assert!(index_dir.join("tantivy/julie.meta.json").is_file());
+}
+
+#[test]
+fn failed_projection_reopens_and_rebuilds_added_and_finally_removed_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let index_dir = dir.path().join("index");
+    let file = dir.path().join("main.py");
+    std::fs::write(&file, "def added_after_restart():\n    return 1\n").unwrap();
+    let store = CheckoutStore::open(&index_dir, dir.path()).unwrap();
+    let guard = guard();
+    assert!(store.rebuild_tantivy_if_needed(&guard).unwrap());
+
+    store.fail_next_tantivy_write_for_test();
+    assert!(
+        store
+            .apply(&[upsert(dir.path(), "main.py")], &guard)
+            .is_err()
+    );
+
+    let facts = store.current().facts().unwrap();
+    assert_eq!(facts.reader().paths().unwrap().len(), 1);
+    assert_eq!(store.status().tantivy, TantivyState::Stale);
+    assert!(!index_dir.join("tantivy/julie.meta.json").exists());
+    drop(facts);
+    drop(store);
+
+    let store = CheckoutStore::open(&index_dir, dir.path()).unwrap();
+    assert_eq!(store.status().tantivy, TantivyState::Stale);
+    assert!(store.rebuild_tantivy_if_needed(&guard).unwrap());
+    assert_eq!(
+        symbol_names(&store.current(), "main.py"),
+        ["added_after_restart"]
+    );
+    assert_eq!(
+        hits(&store.current(), "added_after_restart"),
+        [hit("main.py", "added_after_restart")]
+    );
+
+    std::fs::remove_file(&file).unwrap();
+    store.fail_next_tantivy_write_for_test();
+    assert!(
+        store
+            .apply(
+                &[PathChange::Remove {
+                    path: "main.py".to_string(),
+                }],
+                &guard,
+            )
+            .is_err()
+    );
+    let facts = store.current().facts().unwrap();
+    assert!(facts.reader().paths().unwrap().is_empty());
+    assert_eq!(store.status().tantivy, TantivyState::Stale);
+    drop(facts);
+    drop(store);
+
+    let store = CheckoutStore::open(&index_dir, dir.path()).unwrap();
+    assert_eq!(store.status().tantivy, TantivyState::Stale);
+    assert!(store.rebuild_tantivy_if_needed(&guard).unwrap());
+    assert_eq!(store.status().tantivy, TantivyState::Present);
+    assert!(store.current().graph().paths().is_empty());
+    assert_eq!(store.current().searcher().num_docs(), 0);
+    assert!(index_dir.join("tantivy/julie.meta.json").is_file());
+}
+
+#[test]
 fn remove_drops_the_path_from_graph_and_index() {
     let dir = tempfile::tempdir().unwrap();
     copy_seed(dir.path());

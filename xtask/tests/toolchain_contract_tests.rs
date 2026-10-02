@@ -239,7 +239,7 @@ fn release_workflow_qualifies_archives_and_awaits_the_pinned_plugin_workflow() {
     assert!(workflow.contains("verify-release-archive.py"));
     assert!(workflow.contains("anortham/julie-plugin/.github/workflows/update-binaries.yml@"));
     assert!(!workflow.contains("gh workflow run \"Update Plugin\""));
-    assert!(workflow.contains("uses: actions/setup-node@v4"));
+    assert!(workflow.contains("uses: actions/setup-node@v5"));
     assert!(workflow.contains("node-version: 22.5.0"));
     assert!(workflow.contains("node --test hooks/*.test.cjs"));
     assert!(workflow.contains(
@@ -284,7 +284,7 @@ fn native_qualification_workflow_is_nonpublishing_and_exercises_windows_lock() {
     assert!(workflow.contains("macos-15-intel"));
     assert!(workflow.contains("os: windows-latest"));
     assert!(workflow.contains("test-windows-executable-lock.ps1"));
-    assert!(workflow.contains("actions/upload-artifact@v4"));
+    assert!(workflow.contains("actions/upload-artifact@v7"));
     assert!(workflow.contains("$ARCHIVE.sha256"));
     assert!(workflow.contains("--sha256 \"$ARCHIVE.sha256\""));
     assert!(workflow.contains("--windows"));

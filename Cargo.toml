@@ -31,7 +31,7 @@ path = "src/main.rs"
 # Language/parser work happens in anortham/julie-extractors; re-pin the tag here and sync
 # SEMANTIC_INDEX_ENGINE_VERSION (crates/julie-facts/src/version.rs) to the
 # tag's EXTRACTION_CONTRACT_VERSION so the changed extraction shape forces a reindex.
-julie-extractors = { git = "https://github.com/anortham/julie-extractors", tag = "v3.5.0", features = ["syntax-api"] }
+julie-extractors = { git = "https://github.com/anortham/julie-extractors", tag = "v3.7.2", features = ["syntax-api"] }
 
 # Julie leaf crate (bottom of the workspace DAG — no handler/tools/daemon deps)
 julie-core = { path = "crates/julie-core" }
@@ -120,7 +120,7 @@ fs2 = "0.4"
 dirs = "6"
 
 # Async utilities (daemon cancellation)
-tokio-util = "0.7"
+tokio-util = { version = "0.7", features = ["rt"] }
 
 # Logging
 tracing = "0.1"
@@ -154,8 +154,7 @@ julie-index = { path = "crates/julie-index", features = ["test-support"] }
 julie-tools = { path = "crates/julie-tools", features = ["test-support"] }
 julie-runtime = { path = "crates/julie-runtime", features = ["test-support"] }
 tokio-test = "0.4"
-cargo-tarpaulin = "0.31"
-serial_test = { version = "3.2", features = ["file_locks"] }
+serial_test = { version = "3.5", features = ["file_locks"] }
 tower = { version = "0.5", features = ["util"] }
 
 [profile.release]

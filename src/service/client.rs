@@ -1,6 +1,11 @@
 use crate::service::discovery::{self, ServiceRecord};
 use julie_core::paths::RegistryPaths;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const CONTROL_TIMEOUT: Duration = Duration::from_secs(130);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(130);
+const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug)]
 pub enum ConnectError {
@@ -34,6 +39,7 @@ pub fn exit_code(e: &ConnectError) -> i32 {
     }
 }
 
+#[derive(Clone)]
 pub struct ServiceClient {
     pub base: String,
     pub token: String,
@@ -48,7 +54,7 @@ impl ServiceClient {
             token: record.token.clone(),
             version: record.version.clone(),
             http: reqwest::Client::builder()
-                .timeout(Duration::from_secs(130))
+                .connect_timeout(CONNECT_TIMEOUT)
                 .build()
                 .expect("reqwest client"),
         }
@@ -58,6 +64,7 @@ impl ServiceClient {
         self.http
             .get(format!("{}/status", self.base))
             .bearer_auth(&self.token)
+            .timeout(STATUS_TIMEOUT)
             .send()
             .await?
             .error_for_status()?
@@ -86,13 +93,53 @@ impl ServiceClient {
         {
             request = request.header("Mcp-Name", name);
         }
-        request.body(body.to_vec()).send().await
+        let is_write_exempt = method == "tools/call"
+            && message.as_ref().is_some_and(|value| {
+                value["params"]["name"].as_str().is_some_and(|name| {
+                    crate::handler::is_write_exempt(name, value["params"]["arguments"].as_object())
+                })
+            });
+        let request = request.body(body.to_vec());
+        if is_write_exempt {
+            request.send().await
+        } else {
+            request.timeout(REQUEST_TIMEOUT).send().await
+        }
+    }
+
+    pub async fn post_api(
+        &self,
+        tool: &str,
+        body: &[u8],
+        timeout: Option<Duration>,
+    ) -> reqwest::Result<reqwest::Response> {
+        let request = self
+            .http
+            .post(format!("{}/api/{tool}", self.base))
+            .bearer_auth(&self.token)
+            .header("Content-Type", "application/json")
+            .header("X-Julie-Request-Envelope", "1")
+            .body(body.to_vec());
+        match timeout {
+            Some(timeout) => {
+                request
+                    .header(
+                        "X-Julie-Request-Timeout-Ms",
+                        timeout.as_millis().to_string(),
+                    )
+                    .timeout(timeout)
+                    .send()
+                    .await
+            }
+            None => request.send().await,
+        }
     }
 
     pub async fn post_shutdown(&self) -> reqwest::Result<reqwest::Response> {
         self.http
             .post(format!("{}/shutdown", self.base))
             .bearer_auth(&self.token)
+            .timeout(CONTROL_TIMEOUT)
             .send()
             .await
     }
@@ -143,23 +190,24 @@ pub async fn connect_or_start_within(
     spawn: impl Fn() -> std::io::Result<()>,
     deadline: Duration,
 ) -> Result<ServiceClient, ConnectError> {
-    let give_up_at = Instant::now() + deadline;
+    let give_up_at = tokio::time::Instant::now() + deadline;
     let mut spawned = false;
     let mut not_ready = None;
     loop {
-        match try_connect(paths).await {
-            Ok(Some(client)) => return Ok(client),
-            Ok(None) if !spawned => {
+        match tokio::time::timeout_at(give_up_at, try_connect(paths)).await {
+            Err(_) => break,
+            Ok(Ok(Some(client))) => return Ok(client),
+            Ok(Ok(None)) if !spawned => {
                 spawn().map_err(|e| {
                     ConnectError::Unavailable(format!("could not start service: {e}"))
                 })?;
                 spawned = true;
             }
-            Ok(None) => {}
-            Err(ConnectError::NotReady(pid)) => not_ready = Some(pid),
-            Err(error) => return Err(error),
+            Ok(Ok(None)) => {}
+            Ok(Err(ConnectError::NotReady(pid))) => not_ready = Some(pid),
+            Ok(Err(error)) => return Err(error),
         }
-        if Instant::now() >= give_up_at {
+        if tokio::time::Instant::now() >= give_up_at {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;

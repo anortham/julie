@@ -175,6 +175,37 @@ async fn cold_workspace_initialization_does_not_block_warm_workspace() {
 }
 
 #[tokio::test]
+async fn required_semantics_rejects_disabled_provider_after_off_request() {
+    let fixture = RequestFixture::indexed().await;
+    let args = serde_json::json!({ "symbol": "request_probe" });
+    assert!(fixture.execute("deep_dive", args.clone()).await.is_ok());
+    assert!(matches!(
+        fixture.engine.semantic_runtime.child_status(),
+        crate::request_engine::semantic::EmbeddingChildStatus::Absent
+    ));
+
+    let request = ToolRequest {
+        name: "deep_dive".to_string(),
+        arguments: args.as_object().unwrap().clone(),
+        workspace: Some(fixture.root.clone()),
+        semantics: SemanticMode::Required,
+    };
+    let context = RequestContext::new(
+        RequestOrigin::Cli,
+        Some(Duration::from_secs(10)),
+        tokio_util::sync::CancellationToken::new(),
+    );
+    let error = fixture.engine.execute(request, context).await.unwrap_err();
+
+    assert_eq!(error.code, "SEMANTICS_NOT_READY");
+    assert_eq!(error.details["reason"], "PROVIDER_DISABLED");
+    assert!(matches!(
+        fixture.engine.semantic_runtime.child_status(),
+        crate::request_engine::semantic::EmbeddingChildStatus::Absent
+    ));
+}
+
+#[tokio::test]
 async fn same_workspace_cold_requests_share_one_initialization() {
     let fixture = RequestFixture::indexed().await;
     let cold_binding = fixture.cold_binding("shared_cold_workspace");
@@ -1238,5 +1269,48 @@ async fn unbound_manage_workspace_list_permitted_without_workspace() {
         result.is_ok(),
         "Unbound manage_workspace list must succeed without workspace: {:?}",
         result.err()
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn completed_dispatch_does_not_leave_cancellation_tasks() {
+    let temp_home = tempfile::tempdir().unwrap();
+    let paths = RegistryPaths::with_home(temp_home.path().to_path_buf());
+    let engine = RequestEngine::with_noop_semantics(
+        BindingResolver::new(None, false, paths.clone()),
+        Arc::new(RuntimeFactory::new(paths)),
+    );
+    let execute = || {
+        engine.execute(
+            ToolRequest {
+                name: "manage_workspace".to_string(),
+                arguments: serde_json::json!({ "operation": "list" })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                workspace: None,
+                semantics: SemanticMode::Off,
+            },
+            RequestContext::new(
+                RequestOrigin::Mcp,
+                Some(Duration::from_secs(10)),
+                tokio_util::sync::CancellationToken::new(),
+            ),
+        )
+    };
+    execute().await.unwrap();
+    tokio::task::yield_now().await;
+    let tasks = tokio::runtime::Handle::current()
+        .metrics()
+        .num_alive_tasks();
+    for _ in 0..5 {
+        execute().await.unwrap();
+    }
+    tokio::task::yield_now().await;
+    assert_eq!(
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks(),
+        tasks
     );
 }

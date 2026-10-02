@@ -28,7 +28,11 @@ pub(crate) async fn handle_recover_edit_command(
         .map_err(|e| anyhow!("Invalid recovery_action '{recovery_action}': {e}"))?;
 
     let root = handler.require_primary_workspace_root()?;
-    let coordinator = SourceEditCoordinator::new(root)?;
+    let workspace_id = handler.require_primary_workspace_identity()?;
+    let store = handler
+        .checkout_store_for_workspace(&workspace_id, &root)
+        .await?;
+    let coordinator = SourceEditCoordinator::new(root)?.with_store(store, workspace_id);
 
     let deadline = Instant::now() + Duration::from_secs(30);
     let cancellation = CancellationToken::new();

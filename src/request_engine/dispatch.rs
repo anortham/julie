@@ -245,14 +245,14 @@ impl RequestEngine {
         context: &RequestContext,
         semantics_mode: SemanticMode,
     ) -> Result<CallToolResult, RequestFailure> {
-        // Mirror cancellation into AtomicBool for syntax-api cooperation
         let cancelled = Arc::new(AtomicBool::new(context.cancellation.is_cancelled()));
         let c_clone = Arc::clone(&cancelled);
         let token = context.cancellation.clone();
-        tokio::spawn(async move {
-            token.cancelled().await;
-            c_clone.store(true, Ordering::Release);
-        });
+        let _cancellation_task =
+            tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+                token.cancelled().await;
+                c_clone.store(true, Ordering::Release);
+            }));
         let budget = julie_core::embeddings_contract::EmbeddingRequestBudget::new(
             context.to_std_deadline(),
             Arc::clone(&cancelled),

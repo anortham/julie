@@ -1,7 +1,10 @@
 use crate::service::client::{ServiceClient, connect_or_start, spawn_detached_service};
 use anyhow::Context;
+use futures::stream::{FuturesUnordered, StreamExt};
 use julie_core::paths::RegistryPaths;
+use std::collections::HashMap;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use tokio_util::sync::CancellationToken;
 
 pub struct ClientStamp {
     session: String,
@@ -36,84 +39,242 @@ impl ClientStamp {
     }
 }
 
+fn error_response(id: &serde_json::Value, message: impl Into<String>) -> serde_json::Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {"code": -32000, "message": message.into()}
+    })
+}
+
+async fn write_reply<W: AsyncWrite + Unpin>(
+    output: &mut W,
+    reply: &serde_json::Value,
+) -> anyhow::Result<()> {
+    output.write_all(&serde_json::to_vec(reply)?).await?;
+    output.write_all(b"\n").await?;
+    output.flush().await?;
+    Ok(())
+}
+
+struct ForwardedRequest {
+    key: Option<String>,
+    response: Option<serde_json::Value>,
+    origin_token: String,
+    replacement: Option<ServiceClient>,
+}
+
+async fn forward_request(
+    paths: &RegistryPaths,
+    spawn: &impl Fn() -> std::io::Result<()>,
+    client: ServiceClient,
+    method: String,
+    body: Vec<u8>,
+    id: Option<serde_json::Value>,
+    key: Option<String>,
+    cancellation: CancellationToken,
+) -> ForwardedRequest {
+    let origin_token = client.token.clone();
+    let (response, replacement) = tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => (None, None),
+        result = async {
+            let mut replacement = None;
+            let result = match client.post_mcp(&body, &method).await {
+                Ok(response) => Ok(response),
+                Err(error) if error.is_connect() => match connect_or_start(paths, spawn).await {
+                    Ok(fresh) => {
+                        replacement = Some(fresh.clone());
+                        fresh.post_mcp(&body, &method).await.map_err(|error| {
+                            if error.is_connect() {
+                                format!("julie service unavailable: {error}")
+                            } else {
+                                format!("julie request outcome unknown: {error}")
+                            }
+                        })
+                    }
+                    Err(error) => Err(format!("julie service unavailable: {error}")),
+                },
+                Err(error) => Err(format!("julie request outcome unknown: {error}")),
+            };
+            let Some(id) = id.as_ref() else {
+                return (None, replacement);
+            };
+            let response = match result {
+                Ok(response) => {
+                    let content_type = response
+                        .headers()
+                        .get("content-type")
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let status = response.status();
+                    match response.text().await {
+                        Err(error) => {
+                            error_response(id, format!("julie response body failed: {error}"))
+                        }
+                        Ok(body) => {
+                            if !status.is_success() {
+                                serde_json::from_str::<serde_json::Value>(body.trim())
+                                    .ok()
+                                    .filter(|reply| {
+                                        reply["jsonrpc"] == "2.0"
+                                            && reply.get("id") == Some(id)
+                                            && reply.get("result").is_none()
+                                            && reply["error"].as_object().is_some_and(|error| {
+                                                error["code"].as_i64().is_some()
+                                                    && error["message"].is_string()
+                                            })
+                                    })
+                                    .unwrap_or_else(|| {
+                                        error_response(
+                                            id,
+                                            format!(
+                                                "julie service returned HTTP {status}: {body}"
+                                            ),
+                                        )
+                                    })
+                            } else {
+                                let body = if content_type.starts_with("text/event-stream") {
+                                    last_json_event(&body).unwrap_or(body)
+                                } else {
+                                    body
+                                };
+                                serde_json::from_str(body.trim()).unwrap_or_else(|error| {
+                                    error_response(
+                                        id,
+                                        format!(
+                                            "julie service returned an invalid JSON-RPC response: {error}"
+                                        ),
+                                    )
+                                })
+                            }
+                        }
+                    }
+                }
+                Err(message) => error_response(id, message),
+            };
+            (Some(response), replacement)
+        } => result,
+    };
+    ForwardedRequest {
+        key,
+        response,
+        origin_token,
+        replacement,
+    }
+}
+
 pub async fn forward<R, W>(
     paths: &RegistryPaths,
-    spawn: &(impl Fn() -> std::io::Result<()>),
+    spawn: &impl Fn() -> std::io::Result<()>,
     mut client: ServiceClient,
-    mut input: R,
+    input: R,
     mut output: W,
 ) -> anyhow::Result<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    enum Event {
+        Input(std::io::Result<Option<String>>),
+        Completed(ForwardedRequest),
+    }
+
     let mut stamp = ClientStamp::new(uuid::Uuid::new_v4().to_string());
-    let mut line = String::new();
+    let mut lines = input.lines();
+    let mut input_done = false;
+    let mut pending = FuturesUnordered::new();
+    let mut cancellations: HashMap<String, CancellationToken> = HashMap::new();
     loop {
-        line.clear();
-        if input.read_line(&mut line).await? == 0 {
+        if input_done && pending.is_empty() {
             return Ok(());
         }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let mut message: serde_json::Value = match serde_json::from_str(trimmed) {
-            Ok(v) => v,
-            Err(e) => {
-                let err = serde_json::json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("parse error: {e}") } });
-                output.write_all(format!("{err}\n").as_bytes()).await?;
-                continue;
-            }
+        let event = tokio::select! {
+            line = lines.next_line(), if !input_done => Event::Input(line),
+            Some(completed) = pending.next(), if !pending.is_empty() => Event::Completed(completed),
         };
-        stamp.observe(&mut message);
-        let method = message["method"].as_str().unwrap_or("").to_string();
-        let is_request = !message["id"].is_null();
-        let body = serde_json::to_vec(&message)?;
-        let response = match client.post_mcp(&body, &method).await {
-            Ok(r) => r,
-            Err(_) => {
-                let retried = match connect_or_start(paths, spawn).await {
-                    Ok(fresh) => {
-                        client = fresh;
-                        client
-                            .post_mcp(&body, &method)
-                            .await
-                            .map_err(|e| e.to_string())
-                    }
-                    Err(e) => Err(e.to_string()),
+        match event {
+            Event::Input(line) => {
+                let Some(line) = line? else {
+                    input_done = true;
+                    continue;
                 };
-                match retried {
-                    Ok(r) => r,
-                    Err(reason) => {
-                        if is_request {
-                            let err = serde_json::json!({ "jsonrpc": "2.0", "id": message["id"], "error": { "code": -32000, "message": format!("julie service unavailable: {reason}") } });
-                            output.write_all(format!("{err}\n").as_bytes()).await?;
-                            output.flush().await?;
-                        }
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let mut message: serde_json::Value = match serde_json::from_str(trimmed) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let reply = serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": null,
+                            "error": {
+                                "code": -32700,
+                                "message": format!("parse error: {error}")
+                            }
+                        });
+                        write_reply(&mut output, &reply).await?;
                         continue;
                     }
+                };
+                let method = message["method"].as_str().unwrap_or("").to_string();
+                if method == "notifications/cancelled" {
+                    if let Some(request_id) = message["params"].get("requestId")
+                        && let Some(cancellation) = cancellations.get(&request_id.to_string())
+                    {
+                        cancellation.cancel();
+                    }
+                    continue;
+                }
+                stamp.observe(&mut message);
+                let id = message.get("id").filter(|id| !id.is_null()).cloned();
+                let key = id.as_ref().map(serde_json::Value::to_string);
+                if let Some(id) = id.as_ref()
+                    && let Some(key) = key.as_ref()
+                    && cancellations.contains_key(key)
+                {
+                    let reply = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {
+                            "code": -32600,
+                            "message": "duplicate active JSON-RPC request ID"
+                        }
+                    });
+                    write_reply(&mut output, &reply).await?;
+                    continue;
+                }
+                let cancellation = CancellationToken::new();
+                if let Some(key) = key.as_ref() {
+                    cancellations.insert(key.clone(), cancellation.clone());
+                }
+                pending.push(forward_request(
+                    paths,
+                    spawn,
+                    client.clone(),
+                    method,
+                    serde_json::to_vec(&message)?,
+                    id,
+                    key,
+                    cancellation,
+                ));
+            }
+            Event::Completed(completed) => {
+                if client.token == completed.origin_token
+                    && let Some(replacement) = completed.replacement
+                {
+                    client = replacement;
+                }
+                if let Some(key) = completed.key {
+                    cancellations.remove(&key);
+                }
+                if let Some(response) = completed.response {
+                    write_reply(&mut output, &response).await?;
                 }
             }
-        };
-        if !is_request {
-            continue;
         }
-        let content_type = response
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string();
-        let body = response.text().await?;
-        let reply = if content_type.starts_with("text/event-stream") {
-            last_json_event(&body).unwrap_or_else(|| body.clone())
-        } else {
-            body
-        };
-        output.write_all(reply.trim().as_bytes()).await?;
-        output.write_all(b"\n").await?;
-        output.flush().await?;
     }
 }
 

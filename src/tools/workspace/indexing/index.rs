@@ -10,7 +10,7 @@ use crate::handler::JulieServerHandler;
 use crate::tools::workspace::commands::ManageWorkspaceTool;
 use anyhow::{Context, Result};
 use julie_core::workspace::mutation_gate::MutationGuard;
-use julie_index::checkout_store::{CheckoutStore, PathChange};
+use julie_index::checkout_store::{CheckoutStore, PathChange, TantivyState};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use tracing::{debug, info, warn};
@@ -134,7 +134,10 @@ impl ManageWorkspaceTool {
             .filter(|change| matches!(change, PathChange::Remove { .. }))
             .count();
 
-        if files_processed == 0 && orphans_cleaned == 0 {
+        if files_processed == 0
+            && orphans_cleaned == 0
+            && store.status().tantivy == TantivyState::Present
+        {
             let (symbols_total, files_total, relationships_total) = store_totals(&store);
             handler
                 .indexing_status

@@ -6,9 +6,9 @@
 //!
 //! ## Architecture
 //!
-//! `run_cli_tool` is the single entry point for all CLI tool invocations.
-//! It runs every tool in standalone mode: creates a local handler, indexes
-//! the workspace in-process, and executes the tool.
+//! `run_cli_tool` is the single entry point for named and generic CLI tools.
+//! It uses the machine service by default and supports local execution with
+//! `--standalone`.
 
 pub mod catalog;
 pub mod commands;
@@ -24,7 +24,7 @@ pub use input::{MAX_INPUT_BYTES, parse_request_input};
 pub use subcommands::*;
 
 use clap::Parser;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -43,6 +43,8 @@ use crate::request_engine::{RequestFailure, RequestReadiness, ToolReply};
 /// Which execution mode the CLI tool ran in. Reported on stderr for diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CliExecutionMode {
+    /// Running through the machine service.
+    Service,
     /// Running standalone with a local handler.
     Standalone,
 }
@@ -50,6 +52,7 @@ pub enum CliExecutionMode {
 impl std::fmt::Display for CliExecutionMode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            CliExecutionMode::Service => write!(f, "service"),
             CliExecutionMode::Standalone => write!(f, "standalone"),
         }
     }
@@ -61,6 +64,254 @@ pub(crate) fn render_execution_mode_evidence(mode: CliExecutionMode, elapsed: Du
         mode,
         elapsed.as_secs_f64()
     )
+}
+
+pub(crate) enum CliRequestExecutor {
+    Service {
+        client: crate::service::client::ServiceClient,
+        process_workspace: Option<PathBuf>,
+        workspace_resolver: crate::request_engine::BindingResolver,
+    },
+    Standalone(std::sync::Arc<crate::request_engine::RequestEngine>),
+}
+
+impl CliRequestExecutor {
+    pub(crate) async fn new(
+        standalone: bool,
+        process_workspace: Option<PathBuf>,
+        registry_paths: crate::paths::RegistryPaths,
+    ) -> std::result::Result<Self, RequestFailure> {
+        if standalone {
+            let bindings = crate::request_engine::BindingResolver::new(
+                process_workspace,
+                true,
+                registry_paths.clone(),
+            );
+            let runtimes =
+                std::sync::Arc::new(crate::request_engine::RuntimeFactory::new(registry_paths));
+            return Ok(Self::Standalone(std::sync::Arc::new(
+                crate::request_engine::RequestEngine::new(bindings, runtimes),
+            )));
+        }
+
+        let client = crate::service::client::connect_or_start(
+            &registry_paths,
+            crate::service::client::spawn_detached_service,
+        )
+        .await
+        .map_err(|error| {
+            let message = error.to_string();
+            if matches!(
+                error,
+                crate::service::client::ConnectError::VersionMismatch { .. }
+            ) {
+                RequestFailure::tool_error(message)
+            } else {
+                RequestFailure::internal(message)
+            }
+        })?;
+        let workspace_resolver =
+            crate::request_engine::BindingResolver::new(None, true, registry_paths);
+        Ok(Self::Service {
+            client,
+            process_workspace,
+            workspace_resolver,
+        })
+    }
+
+    pub(crate) fn mode(&self) -> CliExecutionMode {
+        match self {
+            Self::Service { .. } => CliExecutionMode::Service,
+            Self::Standalone(_) => CliExecutionMode::Standalone,
+        }
+    }
+
+    pub(crate) async fn execute(
+        &self,
+        mut request: crate::request_engine::ToolRequest,
+        timeout: Option<Duration>,
+    ) -> std::result::Result<ToolReply, RequestFailure> {
+        match self {
+            Self::Standalone(engine) => {
+                let context = crate::request_engine::RequestContext::new(
+                    crate::request_engine::RequestOrigin::Cli,
+                    timeout,
+                    tokio_util::sync::CancellationToken::new(),
+                );
+                engine.execute(request, context).await
+            }
+            Self::Service {
+                client,
+                process_workspace,
+                workspace_resolver,
+            } => {
+                let current_dir = std::env::current_dir().map_err(|error| {
+                    RequestFailure::internal(format!(
+                        "Failed to resolve current directory: {error}"
+                    ))
+                })?;
+                if let Some(workspace) = request.workspace.take() {
+                    request.workspace = Some(normalize_workspace_selector(
+                        &workspace,
+                        process_workspace.as_deref(),
+                        &current_dir,
+                        workspace_resolver,
+                    ));
+                }
+                match crate::request_engine::ToolCatalog::decode(
+                    &request.name,
+                    request.arguments.clone(),
+                ) {
+                    Ok(decoded) => {
+                        if request.workspace.is_none()
+                            && decoded
+                                .workspace()
+                                .is_none_or(is_primary_workspace_selector)
+                        {
+                            request.workspace = process_workspace.clone();
+                        }
+                        normalize_argument_workspace(
+                            &request.name,
+                            &mut request.arguments,
+                            &current_dir,
+                            workspace_resolver,
+                        );
+                    }
+                    Err(failure) if request.workspace.is_none() => return Err(failure),
+                    Err(_) => {}
+                }
+
+                let body = serde_json::to_vec(&request).map_err(|error| {
+                    RequestFailure::internal(format!("Failed to encode tool request: {error}"))
+                })?;
+                let response = client
+                    .post_api(&request.name, &body, timeout)
+                    .await
+                    .map_err(service_request_failure)?;
+                if response.status().is_success() {
+                    response
+                        .json::<ToolReply>()
+                        .await
+                        .map_err(service_request_failure)
+                } else {
+                    let failure = response
+                        .json::<RequestFailure>()
+                        .await
+                        .map_err(service_request_failure)?;
+                    Err(failure)
+                }
+            }
+        }
+    }
+}
+
+fn normalize_workspace_selector(
+    selector: &std::path::Path,
+    process_workspace: Option<&std::path::Path>,
+    current_dir: &std::path::Path,
+    workspace_resolver: &crate::request_engine::BindingResolver,
+) -> PathBuf {
+    if is_primary_workspace_selector(&selector.to_string_lossy()) {
+        return process_workspace
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| selector.to_path_buf());
+    }
+    if selector.is_absolute() {
+        return selector.to_path_buf();
+    }
+    if let Ok(Some(binding)) = workspace_resolver.resolve(None, Some(selector.to_path_buf()), true)
+    {
+        if binding.workspace_id == selector.to_string_lossy() {
+            return selector.to_path_buf();
+        }
+        return binding.root;
+    }
+    absolute_workspace_path(selector, current_dir)
+}
+
+fn normalize_argument_workspace(
+    tool: &str,
+    arguments: &mut serde_json::Map<String, Value>,
+    current_dir: &std::path::Path,
+    workspace_resolver: &crate::request_engine::BindingResolver,
+) {
+    let field = if tool == "manage_workspace" {
+        "path"
+    } else {
+        "workspace"
+    };
+    let Some(selector) = arguments.get(field).and_then(Value::as_str) else {
+        return;
+    };
+    if selector.trim().is_empty() {
+        return;
+    }
+    let path = Path::new(selector);
+    if path.is_absolute() || is_primary_workspace_selector(selector) {
+        return;
+    }
+    if tool != "manage_workspace" {
+        if let Ok(Some(binding)) = workspace_resolver.resolve(None, Some(path.to_path_buf()), true)
+        {
+            let value = if binding.workspace_id == selector {
+                selector.to_owned()
+            } else {
+                binding.root.to_string_lossy().into_owned()
+            };
+            arguments.insert(field.to_owned(), Value::String(value));
+        } else if is_path_like_workspace_selector(selector) {
+            arguments.insert(
+                field.to_owned(),
+                Value::String(
+                    absolute_workspace_path(path, current_dir)
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
+            );
+        }
+        return;
+    }
+    arguments.insert(
+        field.to_owned(),
+        Value::String(
+            absolute_workspace_path(path, current_dir)
+                .to_string_lossy()
+                .into_owned(),
+        ),
+    );
+}
+
+fn absolute_workspace_path(path: &Path, current_dir: &Path) -> PathBuf {
+    let absolute = current_dir.join(path);
+    absolute.canonicalize().unwrap_or(absolute)
+}
+
+fn is_primary_workspace_selector(selector: &str) -> bool {
+    selector == "primary" || selector == "default"
+}
+
+fn is_path_like_workspace_selector(selector: &str) -> bool {
+    selector.contains('/')
+        || selector.contains('\\')
+        || Path::new(selector).components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::CurDir | std::path::Component::ParentDir
+            )
+        })
+}
+
+fn service_request_failure(error: reqwest::Error) -> RequestFailure {
+    if error.is_timeout() {
+        RequestFailure::new(
+            "DEADLINE_EXCEEDED",
+            error.to_string(),
+            true,
+            serde_json::json!({}),
+        )
+    } else {
+        RequestFailure::internal(error.to_string())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -131,15 +382,17 @@ pub trait CliToolCommand: Send + Sync {
 // Execution core
 // ---------------------------------------------------------------------------
 
-/// Execute a CLI tool command in standalone mode via RequestEngine.
+/// Execute a CLI tool command through the machine service or standalone engine.
 pub async fn run_cli_tool(
     command: &dyn CliToolCommand,
     cli_workspace: Option<PathBuf>,
     standalone: bool,
 ) -> Result<CliToolOutput, RequestFailure> {
-    command
-        .validate_standalone()
-        .map_err(|e| RequestFailure::invalid_arguments(e.to_string()))?;
+    if standalone {
+        command
+            .validate_standalone()
+            .map_err(|e| RequestFailure::invalid_arguments(e.to_string()))?;
+    }
 
     let start = Instant::now();
     let workspace_root = resolve_workspace_root(cli_workspace.clone());
@@ -162,14 +415,8 @@ pub async fn run_cli_tool(
     let (tool_name, arguments) = command.to_request()?;
 
     let registry_paths = crate::paths::RegistryPaths::default();
-    let binding_resolver = crate::request_engine::BindingResolver::new(
-        Some(workspace_root.clone()),
-        standalone,
-        registry_paths.clone(),
-    );
-    let runtime_factory =
-        std::sync::Arc::new(crate::request_engine::RuntimeFactory::new(registry_paths));
-    let engine = crate::request_engine::RequestEngine::new(binding_resolver, runtime_factory);
+    let executor =
+        CliRequestExecutor::new(standalone, Some(workspace_root.clone()), registry_paths).await?;
 
     let tool_request = crate::request_engine::ToolRequest {
         name: tool_name.to_string(),
@@ -181,16 +428,10 @@ pub async fn run_cli_tool(
             .unwrap_or(crate::request_engine::SemanticMode::Auto),
     };
 
-    let context = crate::request_engine::RequestContext::new(
-        crate::request_engine::RequestOrigin::Cli,
-        None,
-        tokio_util::sync::CancellationToken::new(),
-    );
-
-    let reply = engine.execute(tool_request, context).await?;
+    let reply = executor.execute(tool_request, None).await?;
 
     let is_error = reply.is_error();
-    let mode = CliExecutionMode::Standalone;
+    let mode = executor.mode();
 
     let elapsed = start.elapsed();
     eprintln!("{}", render_execution_mode_evidence(mode, elapsed));

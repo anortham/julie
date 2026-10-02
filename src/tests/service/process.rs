@@ -153,6 +153,7 @@ fn version_mismatch_exits_3_with_the_exact_message() {
         )
     );
     let _ = svc.kill();
+    let _ = svc.wait();
 }
 
 #[test]

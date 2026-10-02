@@ -19,13 +19,21 @@ use tracing::debug;
 /// should trigger a workspace-wide staleness check when this flag is observed.
 pub async fn process_file_system_event(
     supported_extensions: &HashSet<String>,
-    gitignore: &Gitignore,
+    gitignore: &mut Gitignore,
     workspace_root: &Path,
     index_queue: std::sync::Arc<TokioMutex<VecDeque<FileChangeEvent>>>,
     event: Event,
     needs_rescan: &Arc<AtomicBool>,
 ) -> Result<()> {
     debug!("Processing file system event: {:?}", event);
+    if event
+        .paths
+        .iter()
+        .any(|path| filtering::is_ignore_config_path(path, workspace_root))
+    {
+        needs_rescan.store(true, Ordering::Release);
+        *gitignore = filtering::build_gitignore_matcher(workspace_root)?;
+    }
     let change_events =
         classify_file_system_event(supported_extensions, gitignore, workspace_root, event);
 
@@ -64,7 +72,7 @@ fn classify_file_system_event(
                 }
             }
         }
-        // Rename with both paths known (inotify on Linux). Emit a proper Renamed event.
+        // Rename with both paths known (inotify on Linux).
         EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => {
             if event.paths.len() == 2 {
                 let from = event.paths[0].clone();
@@ -81,10 +89,16 @@ fn classify_file_system_event(
                     gitignore,
                     workspace_root,
                 );
-                if from_relevant || to_relevant {
+                let classified = match (from_relevant, to_relevant) {
+                    (true, true) => Some((to.clone(), FileChangeType::Renamed { from, to })),
+                    (true, false) => Some((from, FileChangeType::Deleted)),
+                    (false, true) => Some((to.clone(), FileChangeType::Created)),
+                    (false, false) => None,
+                };
+                if let Some((path, change_type)) = classified {
                     queued.push(FileChangeEvent {
-                        path: to.clone(),
-                        change_type: FileChangeType::Renamed { from, to },
+                        path,
+                        change_type,
                         timestamp: SystemTime::now(),
                     });
                 }
