@@ -9,6 +9,7 @@ mod tests {
 
     use crate::handler::JulieServerHandler;
     use crate::health::{HealthChecker, HealthLevel};
+    use crate::tests::helpers::workspace::mark_workspace_root;
     use crate::tests::test_helpers::create_test_file;
     use crate::tools::workspace::ManageWorkspaceTool;
     use crate::workspace::registry::generate_workspace_id;
@@ -44,6 +45,7 @@ mod tests {
         let workspace_path = temp_dir.path().to_path_buf();
 
         std::fs::create_dir_all(workspace_path.join("src"))?;
+        mark_workspace_root(&workspace_path);
         create_test_file(
             &workspace_path.join("src"),
             "lib.rs",
@@ -68,6 +70,17 @@ mod tests {
         }
         .call_tool(&handler)
         .await?;
+
+        {
+            let mut workspace = handler.workspace.write().await;
+            if let Some(watcher) = workspace
+                .as_mut()
+                .and_then(|workspace| workspace.watcher.as_mut())
+            {
+                watcher.process_pending_changes().await?;
+                watcher.stop().await?;
+            }
+        }
 
         let workspace_id =
             generate_workspace_id(&workspace_path.to_string_lossy()).expect("workspace id");
@@ -94,7 +107,8 @@ mod tests {
         assert_eq!(
             snapshot.data_plane.level,
             HealthLevel::Ready,
-            "indexed workspace should report a healthy data plane"
+            "indexed workspace should report a healthy data plane: {:#?}",
+            snapshot.data_plane
         );
         assert_eq!(
             snapshot.runtime_plane.level,
