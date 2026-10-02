@@ -238,6 +238,12 @@ fn release_workflow_qualifies_archives_and_awaits_the_pinned_plugin_workflow() {
     assert!(workflow.contains("Verify packaged archive"));
     assert!(workflow.contains("verify-release-archive.py"));
     assert!(workflow.contains("anortham/julie-plugin/.github/workflows/update-binaries.yml@"));
+    assert_eq!(
+        workflow
+            .matches("ffc65bc5d46670cb8fcf64f631931f2b77dc5e5b")
+            .count(),
+        2
+    );
     assert!(!workflow.contains("gh workflow run \"Update Plugin\""));
     assert!(workflow.contains("uses: actions/setup-node@v5"));
     assert!(workflow.contains("node-version: 22.5.0"));

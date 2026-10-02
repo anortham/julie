@@ -240,11 +240,11 @@ jobs:
   update-plugin:
     name: Update plugin from verified release
     needs: [release]
-    uses: anortham/julie-plugin/.github/workflows/update-binaries.yml@d427fec9df777b045d4562a4e56e3f14f0a7a260
+    uses: anortham/julie-plugin/.github/workflows/update-binaries.yml@ffc65bc5d46670cb8fcf64f631931f2b77dc5e5b
     with:
       version: ${{ needs.release.outputs.version }}
       tag: v${{ needs.release.outputs.version }}
-      plugin_source_sha: d427fec9df777b045d4562a4e56e3f14f0a7a260
+      plugin_source_sha: ffc65bc5d46670cb8fcf64f631931f2b77dc5e5b
     secrets:
       publication_token: ${{ secrets.PLUGIN_REPO_TOKEN }}
 
