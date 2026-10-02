@@ -466,21 +466,27 @@ async fn status_carries_every_checkout() {
         .unwrap();
     assert_eq!(indexed.status(), 200);
 
-    let body: serde_json::Value = running
-        .client()
-        .get(format!("{}/status", running.base))
-        .bearer_auth(&running.token)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let expected_id =
+        crate::workspace::registry::generate_workspace_id(&root.to_string_lossy()).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let body = loop {
+        let body = running.status().await;
+        let index_is_present = body["checkouts"].as_array().is_some_and(|checkouts| {
+            checkouts.iter().any(|checkout| {
+                checkout["workspace_id"] == expected_id && checkout["tantivy"] == "present"
+            })
+        });
+        if index_is_present {
+            break body;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("checkout Tantivy index did not become present: {body}");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
     let checkouts = body["checkouts"].as_array().unwrap();
     assert_eq!(body["loaded_runtime_count"], 1);
     assert_eq!(body["loaded_watcher_count"], 1);
-    let expected_id =
-        crate::workspace::registry::generate_workspace_id(&root.to_string_lossy()).unwrap();
     let checkout = checkouts
         .iter()
         .find(|c| c["workspace_id"] == expected_id)
