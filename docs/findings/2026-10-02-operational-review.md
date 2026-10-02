@@ -43,23 +43,28 @@ Changed source hashes exclude stale vectors. Missing vectors are filled by seman
 
 ## Verification ledger
 
-**Full qualification in progress.** The owner authorized continuing until green after the retry limit. The next frozen run exposed a watcher feedback loop: successful repair read ignore files, access events reloaded their matcher, and matcher reads requested repair again. An exact regression reproduced it; access events now skip ignore-rule reloads. The complete full gate remains pending.
+**Full qualification passed.** On frozen source `44d063bcb359548f93fefb71e74bf3cb668e06c2`, all five commands completed successfully: debug build, 2,348 dev tests, 13 ignored CLI tests, fixture rebuild, and 69 dogfood tests (88.3 seconds). Subsequent changes are verification-report and memory evidence only; this pass is reused for the final evidence commit.
 
 The pre-freeze attempt stopped at compilation. Two subsequent frozen runs stopped early. Startup repair had a fixture race because the fallback already repaired an offline change; its fixture now joins the watcher before offline changes. The health failure was initially attributed to fixture timing, but the owner-authorized run and direct diagnostics identified the ignore-file access feedback loop. Speculative fixture waits and temporary diagnostics were removed; original assertions remain.
+
+After the access-event fix, status sampling exposed a valid transient during projection publication. The fixture now polls until the target projection is present within five seconds and retains every original assertion. The remaining two failures were outdated documentation test expectations (extractor v2.34.3/v3.5.0 and schema 29); tests and the extraction contract now match v3.7.2 and facts schema 1.
 
 | Invariant | Command | Scope Label | Commit SHA | Result | Timestamp (UTC) | Evidence Reused |
 |---|---|---|---|---|---|---|
 | Frozen branch qualification | `cargo xtask test full` | full | `de51419eb028ca533389b550d78e2114bb73b80b` | incomplete: 535 passed; health baseline fixture failed; 1811 dev tests not run | 2026-10-02T15:49:52+00:00 | no |
 | Frozen branch qualification | `cargo xtask test full` | full | `aaa2b5cb0c43de7fff72f0d47c5aea96c2dd9060` | incomplete: 529 passed; startup-repair fixture race failed; 1817 dev tests not run | 2026-10-02T15:57:22+00:00 | no |
 | Owner-authorized qualification | cargo xtask test full | full | 115ba15e84f4013b575672f3683f9ed00715d8b1 | incomplete: 666 passed; health failed due to access-event repair feedback; 1680 dev tests not run | 2026-10-02T18:52:25+00:00 | no |
+| Owner-authorized qualification | cargo xtask test full | full | 50b22ea16d3628d31032905f6c917e7339101530 | incomplete: 717 passed; transient status fixture failed; 1630 dev tests not run | 2026-10-02T19:15:14+00:00 | no |
+| Owner-authorized qualification | cargo xtask test full | full | 24575b91f37649057135e17962c9ab3a507167b6 | incomplete: 2323 passed; two stale docs assertions failed; 23 dev tests not run | 2026-10-02T19:17:11+00:00 | no |
+| Final frozen qualification | cargo xtask test full | full | 44d063bcb359548f93fefb71e74bf3cb668e06c2 | PASS: 5/5 commands; 2348 dev, 13 ignored CLI, fixture rebuild, 69 dogfood | 2026-10-02T19:23:14+00:00 | reused for subsequent report/memory-only changes |
 
 Additional verification:
 
-- Exact RED/GREEN passed for all reproduced product defects and both qualification fixture defects.
+- Exact RED/GREEN passed for reproduced product defects, including the ignore-file access feedback loop. Qualification fixture assertions remain intact.
 - CLI input contracts: 32/32; CLI execution: 38/38; request engine: 29/29; edit recovery: 9/9; affected stale-index detection: 21/21.
 - Extractor engine/version and both parser release contract tests passed.
 - Final formatting, workspace/all-targets clippy, and debug build passed. Clippy reports existing warnings; this is not a warnings-as-errors claim.
 - The isolated service and real native sidecar evidence described above passed; the installed service was untouched.
 - The post-update dependency audit reports zero vulnerabilities and one upstream soundness warning.
 
-Working-tree exact and live results apply to the corresponding source slices committed in this review. They are not a substitute for a completed full gate. Broad run logs were captured at `/tmp/julie-operational-full-final.log` and `/tmp/julie-operational-full-retry.log`; exact and live logs use `/tmp/julie-*-*.log`. These paths are local session evidence, not shipped artifacts.
+Working-tree exact and live results apply to their corresponding source slices. Full qualification passed at the SHA recorded above. Local logs: /tmp/julie-operational-full-docs-fix.log (passing gate), /tmp/julie-operational-full-status-fix.log (stale documentation expectations), /tmp/julie-operational-full-access-fix.log (transient status fixture), and earlier frozen failures. Exact and live logs use /tmp/julie-*-*.log. These paths are session evidence, not shipped artifacts.
