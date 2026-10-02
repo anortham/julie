@@ -20,10 +20,12 @@ mod scan_workspace;
 mod upgrade;
 
 use crate::handler::JulieServerHandler;
+use crate::tests::helpers::workspace::mark_workspace_root;
 use crate::tools::search::FastSearchTool;
 use crate::tools::workspace::ManageWorkspaceTool;
 
 async fn create_test_handler(workspace_path: &std::path::Path) -> Result<JulieServerHandler> {
+    mark_workspace_root(workspace_path);
     let handler = JulieServerHandler::new_for_test().await?;
     handler
         .initialize_workspace_with_force(Some(workspace_path.to_string_lossy().to_string()), true)
@@ -45,6 +47,18 @@ async fn index_workspace(
     };
 
     index_tool.call_tool(handler).await?;
+    {
+        let workspace = handler.workspace.read().await;
+        if let Some(watcher) = workspace
+            .as_ref()
+            .and_then(|workspace| workspace.watcher.as_ref())
+        {
+            watcher.process_pending_changes().await?;
+        }
+    }
+    handler
+        .stop_loaded_workspace_file_watching_for_test()
+        .await?;
     Ok(())
 }
 

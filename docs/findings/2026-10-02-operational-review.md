@@ -43,4 +43,23 @@ Changed source hashes exclude stale vectors. Missing vectors are filled by seman
 
 ## Verification ledger
 
-Verification is in progress. Exact regressions use RED/GREEN; the lead serializes Cargo commands. The first full-gate attempt stopped at compilation while a fixture change was incomplete; no test pass is attributed to that attempt. Final frozen-source qualification remains pending.
+**Implementation complete; full qualification incomplete.** Known failures from both frozen runs are fixed with exact tests. Further full runs require an owner decision under `AGENTS.md:118`; none were run after the final bounded retry. The dev, ignored CLI, fixture build, and dogfood portions of the complete full gate have not all finished successfully.
+
+The first pre-freeze attempt stopped at compilation while a fixture change was incomplete; no test pass is attributed to it. The lead explicitly allowed one additional frozen retry because that initial attempt had reached no tests. The two frozen test runs below both stopped early. Their failures were fixture timing defects caused by observing the new background fallback before it had settled or after it had already repaired an offline change. Fixtures now drain and join watchers before isolating health or manual startup-repair behavior; original assertions remain.
+
+| Invariant | Command | Scope Label | Commit SHA | Result | Timestamp (UTC) | Evidence Reused |
+|---|---|---|---|---|---|---|
+| Frozen branch qualification | `cargo xtask test full` | full | `de51419eb028ca533389b550d78e2114bb73b80b` | incomplete: 535 passed; health baseline fixture failed; 1811 dev tests not run | 2026-10-02T15:49:52+00:00 | no |
+| Frozen branch qualification | `cargo xtask test full` | full | `aaa2b5cb0c43de7fff72f0d47c5aea96c2dd9060` | incomplete: 529 passed; startup-repair fixture race failed; 1817 dev tests not run | 2026-10-02T15:57:22+00:00 | no |
+
+Additional verification:
+
+- Exact RED/GREEN passed for all reproduced product defects and both qualification fixture defects.
+- CLI input contracts: 32/32; CLI execution: 38/38; request engine: 29/29; edit recovery: 9/9; affected stale-index detection: 21/21.
+- Extractor engine/version and both parser release contract tests passed.
+- Final formatting, workspace/all-targets clippy, and debug build passed. Clippy reports existing warnings; this is not a warnings-as-errors claim.
+- The isolated service and real native sidecar evidence described above passed; the installed service was untouched.
+- The post-update dependency audit reports zero vulnerabilities and one upstream soundness warning.
+
+Working-tree exact and live results apply to the corresponding source slices committed in this review. They are not a substitute for a completed full gate. Broad run logs were captured at `/tmp/julie-operational-full-final.log` and `/tmp/julie-operational-full-retry.log`; exact and live logs use `/tmp/julie-*-*.log`. These paths are local session evidence, not shipped artifacts.
+
