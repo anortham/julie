@@ -5,7 +5,7 @@ use crate::watcher::{
     types::{FileChangeEvent, FileChangeType},
 };
 use ignore::gitignore::Gitignore;
-use notify::event::{CreateKind, ModifyKind, RenameMode};
+use notify::event::{AccessKind, CreateKind, ModifyKind, RenameMode};
 use notify::{Event, EventKind};
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -251,6 +251,35 @@ async fn ignore_file_edits_refresh_rules_and_request_rescan() {
         &needs_rescan,
     )
     .await;
+    assert!(queue.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn ignore_config_access_events_do_not_request_rescan() {
+    let root = tempfile::tempdir().unwrap();
+    let gitignore_path = root.path().join(".gitignore");
+    let julieignore_path = root.path().join(".julieignore");
+    std::fs::write(&gitignore_path, "").unwrap();
+    std::fs::write(&julieignore_path, "").unwrap();
+
+    let supported_extensions = build_supported_extensions();
+    let mut gitignore = build_gitignore_matcher(root.path()).unwrap();
+    let queue = Arc::new(Mutex::new(VecDeque::new()));
+    let needs_rescan = Arc::new(AtomicBool::new(false));
+
+    for path in [gitignore_path, julieignore_path] {
+        process_event(
+            Event::new(EventKind::Access(AccessKind::Read)).add_path(path),
+            &supported_extensions,
+            &mut gitignore,
+            root.path(),
+            &queue,
+            &needs_rescan,
+        )
+        .await;
+    }
+
+    assert!(!needs_rescan.load(std::sync::atomic::Ordering::Acquire));
     assert!(queue.lock().await.is_empty());
 }
 

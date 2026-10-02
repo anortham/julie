@@ -18,7 +18,7 @@ Review of service lifecycle, HTTP/MCP safety, CLI ownership, indexing and watche
 | Dashboard | Repository templates ran automatically; authenticated navigation lost its token; development assets escaped their root | Embed templates by default, bootstrap a restricted read cookie, and enforce canonical static-root containment |
 | Watcher rename | Rename filtering and queued delete sequences left old paths indexed | Classify relevant endpoints and preserve every source deletion |
 | Native watch resources | Exhausted Linux watch quotas left successfully opened workspaces without change ingestion | Fall back to filtered periodic reconciliation on startup and runtime watch-limit errors |
-| Ignore rules | Edited ignore files left the watcher matcher stale | Rebuild the matcher and request repair scans |
+| Ignore rules | Edited ignore files left the matcher stale; ignore-file reads continuously requested another repair | Reload on mutations; exclude access events from ignore-rule handling |
 | Search publication recovery | SQLite could commit while Tantivy failed, leaving compatible metadata and causing unchanged retries to skip repair | Invalidate existing projection metadata before facts mutation; rebuild graph from committed facts and restore metadata only after successful publication |
 | Vector publication | A vector refresh could replace a newer graph with an older snapshot | Serialize complete publication transitions with the existing write mutex |
 | Edit recovery | Recovery lacked a checkout store and terminal retries did not repair indexed content | Bind the store, normalize absolute journal paths, and republish recovered paths; report pending publication when no store is available |
@@ -43,14 +43,15 @@ Changed source hashes exclude stale vectors. Missing vectors are filled by seman
 
 ## Verification ledger
 
-**Implementation complete; full qualification incomplete.** Known failures from both frozen runs are fixed with exact tests. Further full runs require an owner decision under `AGENTS.md:118`; none were run after the final bounded retry. The dev, ignored CLI, fixture build, and dogfood portions of the complete full gate have not all finished successfully.
+**Full qualification in progress.** The owner authorized continuing until green after the retry limit. The next frozen run exposed a watcher feedback loop: successful repair read ignore files, access events reloaded their matcher, and matcher reads requested repair again. An exact regression reproduced it; access events now skip ignore-rule reloads. The complete full gate remains pending.
 
-The first pre-freeze attempt stopped at compilation while a fixture change was incomplete; no test pass is attributed to it. The lead explicitly allowed one additional frozen retry because that initial attempt had reached no tests. The two frozen test runs below both stopped early. Their failures were fixture timing defects caused by observing the new background fallback before it had settled or after it had already repaired an offline change. Fixtures now drain and join watchers before isolating health or manual startup-repair behavior; original assertions remain.
+The pre-freeze attempt stopped at compilation. Two subsequent frozen runs stopped early. Startup repair had a fixture race because the fallback already repaired an offline change; its fixture now joins the watcher before offline changes. The health failure was initially attributed to fixture timing, but the owner-authorized run and direct diagnostics identified the ignore-file access feedback loop. Speculative fixture waits and temporary diagnostics were removed; original assertions remain.
 
 | Invariant | Command | Scope Label | Commit SHA | Result | Timestamp (UTC) | Evidence Reused |
 |---|---|---|---|---|---|---|
 | Frozen branch qualification | `cargo xtask test full` | full | `de51419eb028ca533389b550d78e2114bb73b80b` | incomplete: 535 passed; health baseline fixture failed; 1811 dev tests not run | 2026-10-02T15:49:52+00:00 | no |
 | Frozen branch qualification | `cargo xtask test full` | full | `aaa2b5cb0c43de7fff72f0d47c5aea96c2dd9060` | incomplete: 529 passed; startup-repair fixture race failed; 1817 dev tests not run | 2026-10-02T15:57:22+00:00 | no |
+| Owner-authorized qualification | cargo xtask test full | full | 115ba15e84f4013b575672f3683f9ed00715d8b1 | incomplete: 666 passed; health failed due to access-event repair feedback; 1680 dev tests not run | 2026-10-02T18:52:25+00:00 | no |
 
 Additional verification:
 

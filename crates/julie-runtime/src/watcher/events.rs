@@ -26,10 +26,11 @@ pub async fn process_file_system_event(
     needs_rescan: &Arc<AtomicBool>,
 ) -> Result<()> {
     debug!("Processing file system event: {:?}", event);
-    if event
-        .paths
-        .iter()
-        .any(|path| filtering::is_ignore_config_path(path, workspace_root))
+    if !matches!(&event.kind, EventKind::Access(_))
+        && event
+            .paths
+            .iter()
+            .any(|path| filtering::is_ignore_config_path(path, workspace_root))
     {
         needs_rescan.store(true, Ordering::Release);
         *gitignore = filtering::build_gitignore_matcher(workspace_root)?;
