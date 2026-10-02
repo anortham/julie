@@ -62,4 +62,3 @@ Additional verification:
 - The post-update dependency audit reports zero vulnerabilities and one upstream soundness warning.
 
 Working-tree exact and live results apply to the corresponding source slices committed in this review. They are not a substitute for a completed full gate. Broad run logs were captured at `/tmp/julie-operational-full-final.log` and `/tmp/julie-operational-full-retry.log`; exact and live logs use `/tmp/julie-*-*.log`. These paths are local session evidence, not shipped artifacts.
-
