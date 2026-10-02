@@ -80,8 +80,10 @@ with twelve fields:
 - `parse_diagnostics: Vec<ParseDiagnostic>` — tree-sitter error and
   missing-node spans.
 
-Julie database **Schema version 29** adds `source_regions`,
-`structural_facts`, and `complexity_metrics`. Full indexing, external extract,
+Julie writes these rows to `facts.sqlite`. Its schema version is
+`FACTS_SCHEMA_VERSION` (currently `1`), independently of the extractor
+contract version. Julie never migrates `facts.sqlite`: a schema or engine-version
+mismatch deletes `indexes/<id>/` and reindexes. Full indexing, external extract,
 and watcher replacement all pass `ExtractionResults` through the same
 normalizer before one atomic canonical write, so every consumer path keeps the
 same enrichment set and cleanup behavior.

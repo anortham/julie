@@ -162,8 +162,19 @@ fn docs_contract_tests_extractor_enrichment_surfaces_are_documented() {
             "agent instructions missing {required}"
         );
     }
-    assert!(dependencies.contains("julie-extractors v2.34.3"));
-    assert!(extraction.contains("Schema version 29"));
+    assert!(dependencies.contains("julie-extractors v3.7.2"));
+
+    let facts_version = read_repo_file("crates/julie-facts/src/version.rs");
+    let facts_schema_version = facts_version
+        .lines()
+        .find_map(|line| line.strip_prefix("pub const FACTS_SCHEMA_VERSION: i32 = "))
+        .and_then(|version| version.strip_suffix(';'))
+        .expect("facts schema version must be explicit");
+    assert!(extraction.contains(&format!(
+        "`FACTS_SCHEMA_VERSION` (currently `{facts_schema_version}`)"
+    )));
+    assert!(extraction.contains("Julie never migrates `facts.sqlite`"));
+    assert!(extraction.contains("mismatch deletes `indexes/<id>/` and reindexes"));
 }
 
 #[test]
@@ -187,7 +198,7 @@ fn docs_contract_tests_language_inventory_matches_pinned_extractors() {
     assert!(readme.contains("`qmldir` is a container format"));
 
     let operations = read_repo_file("docs/OPERATIONS.md");
-    assert!(operations.contains("`julie-extractors` v3.5.0"));
+    assert!(operations.contains("`julie-extractors` v3.7.2"));
     assert!(operations.contains("39 user-facing language and manifest formats"));
     assert!(operations.contains("42 parser inventory labels"));
     assert!(operations.contains("JSX and TSX are aliases"));
