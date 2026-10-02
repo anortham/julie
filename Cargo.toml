@@ -12,7 +12,7 @@ rmcp = { version = "=3.0.1" }
 
 [package]
 name = "julie"
-version = "8.0.0"
+version = "8.0.1"
 edition.workspace = true
 authors.workspace = true
 description = "Julie - Cross-Platform Code Intelligence Server"

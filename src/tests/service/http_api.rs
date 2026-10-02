@@ -452,6 +452,10 @@ async fn status_lists_the_last_requests_newest_first() {
 #[tokio::test]
 async fn status_carries_every_checkout() {
     let running = Running::start(None).await;
+    let initial = running.status().await;
+    assert_eq!(initial["loaded_runtime_count"], 0);
+    assert_eq!(initial["loaded_watcher_count"], 0);
+    assert_eq!(running.engine().runtimes.loaded_runtime_count().await, 1);
     let root_dir = tempfile::tempdir().unwrap();
     let root = root_dir.path().canonicalize().unwrap();
     std::fs::write(root.join(".git"), "gitdir: nowhere\n").unwrap();
@@ -485,7 +489,7 @@ async fn status_carries_every_checkout() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
     let checkouts = body["checkouts"].as_array().unwrap();
-    assert_eq!(body["loaded_runtime_count"], 1);
+    assert_eq!(body["loaded_runtime_count"], 2);
     assert_eq!(body["loaded_watcher_count"], 1);
     let checkout = checkouts
         .iter()
