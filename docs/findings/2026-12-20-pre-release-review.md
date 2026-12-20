@@ -47,13 +47,13 @@ The initial Cargo audit reported 12 vulnerabilities. The updated lockfile includ
 - `cargo fmt --all -- --check` and `git diff --check` passed.
 - The final debug build passed all three extractor contract checks. All 34 external extraction tests and 16 watcher freshness tests passed in focused runs.
 
-## Open Linux qualification
+## Linux qualification passed
 
 The first full run stopped at the facts writer boundary test. The external workflow now updates revision metadata through a transaction callback. The shared writer has no knowledge of external metadata keys. The original boundary assertion passed unchanged.
 
-The allowed retry stopped in the development tier. Eight request tests timed out under concurrent load. Two documentation indexing tests were terminated after 120 seconds. All ten had passed on the first run. The search-quality tier was never reached.
+The allowed retry stopped in the development tier. Eight request tests timed out under concurrent load. Two documentation indexing tests were terminated after 120 seconds. All ten had passed on the first run. That retry ended before the search-quality tier.
 
 - Reproduced a deadlock when the watcher had already begun waiting for a lock held by the caller stopping it. The wait now observes shutdown and marks a rescan pending. The new regression passed, and both stalled documentation tests passed in under six seconds each.
 - All eight request tests passed together with two test threads. This result does not establish the cause of the timeouts.
-- Separate test fixture issue found during qualification. In `src/tests/request_process_helpers.rs`, `ProcessFixture::drop` discards the future returned by Tokio's `Command::status`. The stop command never runs and services can outlive their temporary directories. Test processes retained the verification lock after the runner exited. The isolated leftovers were terminated. Cover teardown with a process-exit regression and use a synchronous stop in Drop or await shutdown before removing the fixture.
-- A further full run requires owner approval under the repository's retry limit. Run with reduced concurrency and verify that the fixture rebuild and search-quality tests complete before release.
+- The request fixture discarded the future from Tokio's `Command::status`, leaving isolated services running after teardown. A regression retained the temporary home and confirmed the service record survived fixture destruction. Using a synchronous stop in `ProcessFixture::drop` fixed the failure. No test services remained after verification.
+- With owner approval, `NEXTEST_TEST_THREADS=2 cargo xtask test full` passed all five commands in 354.9 seconds on Linux. All 2,371 workspace tests, 13 CLI tests and 69 search-quality and fixture tests passed. The fixture builder detected the old schema 1 snapshot and rebuilt it for schema 2. This run covered the code at `5a9ec46d` plus the fixture cleanup and regression in this follow-up.

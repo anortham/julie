@@ -274,6 +274,30 @@ pub fn assert_error_parity(cli_envelope: &Value, mcp_response: &Value, expected_
 // ============================================================================
 
 #[tokio::test]
+async fn dropping_process_fixture_stops_its_isolated_service() {
+    let mut fixture = ProcessFixture::from_env().await;
+    let home = fixture.temp_home.clone();
+    let record = home.path().join("service.json");
+    let reply = fixture
+        .rpc(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list",
+            "params": {"_meta": modern_meta()}
+        }))
+        .await;
+    assert!(reply["result"]["tools"].is_array());
+    assert!(record.is_file());
+    drop(fixture);
+    assert!(home.path().is_dir());
+    assert!(
+        !record.exists(),
+        "service still running in {}",
+        home.path().display()
+    );
+}
+
+#[tokio::test]
 async fn modern_direct_tools_call_initializes_workspace_without_handshake() {
     let mut fixture = ProcessFixture::from_env().await;
     let result = fixture

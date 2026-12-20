@@ -587,7 +587,7 @@ impl Drop for ProcessFixture {
         if let Some(mut child) = self.child.take() {
             let _ = child.start_kill();
         }
-        let _ = Command::new(&self.binary_path)
+        let _ = std::process::Command::new(&self.binary_path)
             .env("JULIE_HOME", self.temp_home.path())
             .args(["service", "stop"])
             .stdout(std::process::Stdio::null())
