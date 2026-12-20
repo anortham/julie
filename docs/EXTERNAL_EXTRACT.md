@@ -5,7 +5,7 @@ want Julie's parser data in a caller-owned SQLite database. It is intended for
 hosts written in Go, C#, or other runtimes that already own process management
 and file watching.
 
-The command does not use the Julie daemon, MCP transport, Tantivy, or embeddings.
+The command does not use the Julie machine service, MCP transport, Tantivy, or embeddings.
 The caller provides a project root and a SQLite path; Julie writes the canonical
 SQLite schema into that file.
 
@@ -24,7 +24,7 @@ Shared flags:
 
 - `--db <path>`: caller-owned SQLite database path. Required.
 - `--root <path>`: project root for `scan`, `update`, and `delete`.
-- `--strict-schema`: fail if the DB needs migration.
+- `--strict-schema`: reject an incompatible database.
 - `--ignore-file <path>`: extra gitignore-style ignore file. Repeatable.
 - `--workspace-id <id>`: first-writer override for the external workspace id.
 - `--analyze`: run DB-derived analysis after a mutating command.
@@ -36,12 +36,11 @@ Shared flags:
 
 All commands are safe to call repeatedly with the same inputs.
 
-- `scan` hashes discovered files, updates changed/new files, deletes orphaned DB
-  rows, and creates no new canonical revision when nothing changed.
-- `scan --force` extracts first, then replaces the DB contents in one SQLite
-  transaction.
+- `scan` hashes discovered files, updates changed/new files, removes orphaned
+  paths, and creates no new canonical revision when nothing changed.
+- `scan --force` extracts first, then publishes the replacement after a successful build.
 - `update` changes exactly one normalized file path. If the hash is unchanged,
-  it returns `unchanged` and commits nothing.
+  it returns `unchanged`. Explicit `--analyze` still requests analysis.
 - `update` for an ignored or unsupported file deletes stale rows for that path
   and returns `ignored`.
 - `delete` removes rows for one file path. Missing DB rows return `not_found`
@@ -50,7 +49,7 @@ All commands are safe to call repeatedly with the same inputs.
 - `update` and `delete` can initialize a missing DB. `update` indexes the one
   file; `delete` creates metadata and returns `not_found`.
 
-If a parser-backed file previously had symbols and a later extraction returns no
+During incremental scans and updates, if a parser-backed file previously had symbols and a later extraction returns no
 symbols or hits a parser failure, Julie preserves the existing rows and exits
 non-zero. This prevents a transient parser/read failure from erasing known-good
 data. A later successful extraction that returns symbols can replace the file.
@@ -94,8 +93,8 @@ Successful JSON reports use this shape:
   "workspace_id": "external:...",
   "db_path": "/var/lib/code.sqlite",
   "root": "/repo",
-  "julie_version": "7.14.1",
-  "schema_version": 28,
+  "julie_version": "8.0.1",
+  "schema_version": 2,
   "schema_state": "current",
   "extract_contract_version": 3,
   "hash_algorithm": "blake3",
@@ -118,9 +117,13 @@ Successful JSON reports use this shape:
 }
 ```
 
+`symbols_extracted` counts symbols from newly extracted blobs in this command.
+A no-op scan reports zero even when `symbols_total` is nonzero.
+
 `revision` is the latest canonical revision for the external workspace.
 `analyzed_revision` is the revision covered by the last successful
-`extract analyze`; it is `null` when analysis is stale or has not run.
+`extract analyze`; it remains at the last analyzed revision when new changes arrive.
+It is `null` before the first analysis. Check `analysis_state` before using derived results.
 
 `extract info --json` uses the same report shape with `operation: "info"` and
 zero per-command counters (`files_scanned`, `files_updated`, `files_deleted`,
@@ -157,6 +160,13 @@ new canonical revision. Use `extract analyze` to recompute reference scores,
 test linkage, and test quality metrics. Use `--analyze` on a mutating command
 when synchronous analysis is acceptable.
 
+The first analysis creates `external_analysis`. Each row identifies a symbol
+by `path`, `blob_hash` and `symbol_ordinal` and records its `revision`,
+`reference_score`, optional `test_quality` JSON and `linked_tests` JSON array.
+Analysis needs access to the indexed test sources to inspect their bodies.
+If a test file has changed, scan again before retrying analysis. Use these rows
+only when `analysis_state` is `current` and `analyzed_revision` matches `revision`.
+
 ## Locking
 
 Mutating commands take an exclusive per-DB lock at:
@@ -165,7 +175,7 @@ Mutating commands take an exclusive per-DB lock at:
 <db_path>.julie-extract.lock
 ```
 
-The lock is acquired before opening or migrating the SQLite DB. The default
+The lock is acquired before writing the SQLite DB. The default
 timeout is 30 seconds. The lock file is left on disk after release. `extract
 info` opens the DB read-only and does not take the exclusive write lock.
 
@@ -173,19 +183,22 @@ info` opens the DB read-only and does not take the exclusive write lock.
 
 Julie owns the schema inside the caller-owned SQLite file. Consumers should
 check `schema_version` and `extract_contract_version` from `extract info`.
-Write commands migrate older DBs unless `--strict-schema` is set. `--strict-schema`
-fails when the DB is older than the current binary. Any DB newer than the current
-binary fails for both read and write commands.
+Schema 2 preserves extractor identifier metadata, including call arguments and
+import sources when present. The external report contract remains at version 3.
+Existing caller-owned databases require an explicit rebuild if the schema or
+extraction engine changes. Back up the database, then run
+`julie-server extract scan --root /repo --db /var/lib/code.sqlite --force --json`.
+The machine service rebuilds its own disposable indexes automatically.
 
-Initial public read tables:
+Read the current checkout through these tables.
 
-- `schema_version`
-- `files`
-- `symbols`
-- `symbol_annotations`
-- `relationships`
-- `identifiers`
-- `types`
+- `meta` holds version, workspace and analysis metadata.
+- `paths` maps each relative path to a `blob_hash`. Join it to the fact tables
+  by `blob_hash` to exclude previously indexed content. Identical files share
+  facts. Report totals count active facts once per distinct blob.
+- `symbols` includes annotations, body spans and hashes.
+- `relationships`, `identifiers`, `types`, `type_arguments` and `literals` store
+  extracted facts. Use `identifiers.metadata` for optional JSON details.
 - `source_regions` — typed source spans (`comment`, `doc_comment`,
   `string_literal`, `embedded`) with optional containing-symbol linkage.
 - `structural_facts` — registry pattern IDs, captures, node kinds, spans,
@@ -193,11 +206,13 @@ Initial public read tables:
 - `complexity_metrics` — symbol/file scope, algorithm ID, covered span,
   decisions, loops, maximum nesting, and optional parameter count.
 
-Schema version 29 introduced these three extractor-enrichment tables. They are
-written in the same transaction as files, symbols, relationships, identifiers,
-types, type arguments, and literals. Incremental update, delete, full scan, and
-workspace cleanup replace or remove their rows with the rest of the file's
-canonical state.
+For example, this query returns current identifiers and their source paths.
+
+```sql
+SELECT p.path, i.name, i.kind, i.metadata
+FROM paths AS p JOIN identifiers AS i ON p.blob_hash = i.blob_hash
+ORDER BY p.path, i.ordinal;
+```
 
 Internal tables may exist and can change unless promoted in a future contract.
 Use `extract info` for metadata, counts, latest revision, and analysis state.

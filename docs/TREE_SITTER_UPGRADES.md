@@ -1,6 +1,6 @@
 # Tree-Sitter Upgrade Ledger
 
-Updated: 2026-10-02
+Updated: 2026-12-20
 
 Julie treats parser output as a data contract. A tree-sitter dependency upgrade is accepted only when every registry language still passes the production-path golden gate and the real-world parser contract.
 
@@ -61,7 +61,7 @@ three enrichment domains already present in the upstream contract:
 
 ## `julie-extractors v3.7.2`
 
-Julie moves from `v3.5.0` to the latest upstream release, [tag `v3.7.2`](https://github.com/anortham/julie-extractors/releases/tag/v3.7.2), resolved at commit `4dda41777a2c70980176b592c0eb1bca9b54ea4b`.
+Julie moved from `v3.5.0` to, [tag `v3.7.2`](https://github.com/anortham/julie-extractors/releases/tag/v3.7.2), resolved at commit `4dda41777a2c70980176b592c0eb1bca9b54ea4b`.
 
 - Releases 3.6.0 through 3.7.1 add inferred type facts, receiver and reference
   corrections, framework facts, regex branch-reset captures, and Python
@@ -81,6 +81,18 @@ Julie moves from `v3.5.0` to the latest upstream release, [tag `v3.7.2`](https:/
 
 See the [upstream extraction-output ledger](https://github.com/anortham/julie-extractors/blob/v3.7.2/docs/contracts/extraction-output-changes.md).
 
+## `julie-extractors v3.13.0`
+
+Julie upgraded from v3.7.2 to [v3.13.0](https://github.com/anortham/julie-extractors/releases/tag/v3.13.0)
+at `738bd50304b87f9d2826f49efccca063d1f08029`. The shared Tree-sitter runtime remains at 0.26.11.
+The new extraction contract changes body hashes, property accessor ownership,
+and identifier metadata. Existing indexes rebuild on first open.
+
+The Razor grammar now handles adjacent unquoted Blazor bindings and render fragments.
+The downstream real-world contract checks both binding references and the enclosing
+method alongside the clean-parse checks. F# moves to 0.3.13. The extractor tag
+now supplies vendored Erlang, PowerShell, T-SQL and VB.NET parsers.
+
 ## Parser Inventory
 
 | Parser | Previous locked | Current locked | Latest checked | Decision | Evidence |
@@ -88,10 +100,12 @@ See the [upstream extraction-output ledger](https://github.com/anortham/julie-ex
 | `tree-sitter-bash` | `0.23.3` | `0.25.1` | `0.25.1` | upgraded | Golden gate passes after upgrade. |
 | `tree-sitter-c` | `0.24.2` | `0.24.2` | `0.24.2` | current | No newer crates.io release. |
 | `tree-sitter-cpp` | `0.23.4` | `0.23.4` | `0.23.4` | current | No newer crates.io release. |
-| `tree-sitter-c-sharp` | crates.io `0.23.5` | git `388c0e74f41a3f074f4bbc0f62aaf4e6ca48fffe` (`0.23.5`) | owned fork | upgraded and pinned | Current parser pin from `julie-extractors v3.7.2`. |
+| `tree-sitter-c-sharp` | crates.io `0.23.5` | git `388c0e74f41a3f074f4bbc0f62aaf4e6ca48fffe` (`0.23.5`) | owned fork | upgraded and pinned | Retained from `julie-extractors v3.7.2`. |
 | `tree-sitter-css` | `0.23.2` | `0.25.0` | `0.25.0` | upgraded | Golden gate passes after upgrade. |
 | `tree-sitter-dart` | `harper-tree-sitter-dart 0.0.5` | `0.2.0` | `0.2.0` | replaced and upgraded | Harper crate blocked core `0.26.8`; replacement passes golden gate. |
 | `tree-sitter-elixir` | `0.3.5` | `0.3.5` | `0.3.5` | current | No newer crates.io release. |
+| `tree-sitter-erlang` | `0.20.0` | vendored `0.21.0-julie.1` | upstream fork | pinned | Supplied by the extractor tag. |
+| `tree-sitter-fsharp` | `0.3.0` | `0.3.13` | `0.3.13` | upgraded | Pinned by the extractor manifest. |
 | `tree-sitter-gdscript` | `5.0.1` | `6.1.0` | `6.1.0` | upgraded | Golden gate passes after upgrade. |
 | `tree-sitter-go` | `0.23.4` | `0.25.0` | `0.25.0` | upgraded | Required malformed recovery fix, then golden gate passes. |
 | `tree-sitter-html` | `0.23.2` | `0.23.2` | `0.23.2` | current | No newer crates.io release. |
@@ -108,16 +122,16 @@ See the [upstream extraction-output ledger](https://github.com/anortham/julie-ex
 | `tree-sitter-ruby` | `0.23.1` | `0.23.1` | `0.23.1` | current | No newer crates.io release. |
 | `tree-sitter-rust` | `0.24.2` | `0.24.2` | `0.24.2` | current | No newer crates.io release. |
 | `tree-sitter-scala` | `0.25.1` | `0.26.0` | `0.26.0` | upgraded | Golden gate passes after upgrade. |
-| `tree-sitter-sequel-tsql` | `tree-sitter-sequel 0.3.11` | git `63ea933e464813d01cab5d7febcb0f77409c247b` (`0.4.2`) | owned fork | replaced and pinned | Terraform T-SQL fixtures parse cleanly while malformed controls remain diagnostic. |
+| `tree-sitter-sequel-tsql` | `0.4.2` | vendored `0.4.2-julie.1` | upstream fork | pinned | Supplied by the extractor tag. |
 | `tree-sitter-swift` | `0.7.2` | `0.7.3` | `0.7.3` | upgraded | Current-syntax fixture parses cleanly. |
 | `tree-sitter-toml-ng` | `0.7.0` | `0.7.0` | `0.7.0` | current | No newer crates.io release. |
 | `tree-sitter-typescript` | `0.23.2` | `0.23.2` | `0.23.2` | current | Covers `typescript` and `tsx`; no newer crates.io release. |
 | `tree-sitter-yaml` | `0.7.2` | `0.7.2` | `0.7.2` | current | Manifest now records the locked current release. |
 | `tree-sitter-zig` | `1.1.2` | `1.1.2` | `1.1.2` | current | No newer crates.io release. |
-| `tree-sitter-powershell` | `0.26.3`, git `73800ecc8bddeee8f1079a5a2e0c13c3d00269bb` | `0.26.4`, git `d398441825243b00e317e87e1829b9d6a3e54ce0` | git source | upgraded and pinned | Updated to current remote commit, then pinned by `rev`. |
+| `tree-sitter-powershell` | `0.26.4` | vendored `0.26.6-julie.1` | upstream fork | pinned | Supplied by the extractor tag. |
 | `tree-sitter-qmljs` | git `606a66b96a13ef30ed5c7ec7e5adc20a9a40157a` | git `606a66b96a13ef30ed5c7ec7e5adc20a9a40157a` | git source | pinned | No remote movement during audit; manifest now pins `rev`. |
-| `tree-sitter-razor` | git `a3399c26610817c6d32c7643793caf3729cfb6d2` | git `fba8571f06c06aa5acca01e3d762f5a5e78dc50f` | owned fork | upgraded and pinned | Public expression nodes and current Razor template syntax are certified. |
-| `tree-sitter-vb-dotnet` | git `25dca4ac1456c691e2381a2d76151ef432aefc9e` | git `25dca4ac1456c691e2381a2d76151ef432aefc9e` | git source | pinned | Already pinned by `rev`; kept unchanged. |
+| `tree-sitter-razor` | git `fba8571f06c06aa5acca01e3d762f5a5e78dc50f` | git `c1a8585fc91ef916bb43e4fab34cbead24b2d9e0` | owned fork | upgraded and pinned | Public expression nodes and current Razor template syntax are certified. |
+| `tree-sitter-vb-dotnet` | `0.1.0` | vendored `0.1.0-julie.1` | upstream fork | pinned | Supplied by the extractor tag. |
 
 ## Commands
 

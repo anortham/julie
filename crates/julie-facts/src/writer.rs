@@ -14,6 +14,10 @@ use crate::version::SEMANTIC_INDEX_ENGINE_VERSION;
 /// Runs extraction for one file. Injected so tests pass a fake.
 pub trait Extractor {
     fn extract(&self, path: &str, content: &str, language: &str) -> ExtractionResults;
+
+    fn try_extract(&self, path: &str, content: &str, language: &str) -> Result<ExtractionResults> {
+        Ok(self.extract(path, content, language))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +35,7 @@ pub enum PathChange {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Applied {
     pub new_blobs: usize,
+    pub symbols_extracted: u64,
     pub reused_blobs: usize,
     pub removed_paths: usize,
     /// `(path, blob_hash)` for every upserted path, in change order.
@@ -59,6 +64,15 @@ impl<'a> FactsWriter<'a> {
     /// Apply every change in one transaction. Upserts hash their bytes, extract
     /// only when the blob is new, and point the path at the blob.
     pub fn apply(&mut self, changes: &[PathChange]) -> Result<Applied> {
+        self.apply_with(changes, |_, _| Ok(()))
+    }
+
+    /// Commit caller-owned state atomically with the path changes.
+    pub fn apply_with(
+        &mut self,
+        changes: &[PathChange],
+        before_commit: impl FnOnce(&rusqlite::Transaction<'_>, &Applied) -> Result<()>,
+    ) -> Result<Applied> {
         let tx = self.store.conn_mut().transaction()?;
         let mut applied = Applied::default();
         for change in changes {
@@ -76,7 +90,7 @@ impl<'a> FactsWriter<'a> {
                         applied.reused_blobs += 1;
                     } else {
                         let content = String::from_utf8_lossy(bytes);
-                        let mut results = self.extractor.extract(path, &content, language);
+                        let mut results = self.extractor.try_extract(path, &content, language)?;
                         self.normalization.apply(&mut results);
                         tx.execute(
                             "INSERT INTO blobs (hash, language, extractor_version, byte_len) VALUES (?1, ?2, ?3, ?4)",
@@ -84,6 +98,7 @@ impl<'a> FactsWriter<'a> {
                         )?;
                         insert_blob_rows(&tx, &hash, &results)?;
                         applied.new_blobs += 1;
+                        applied.symbols_extracted += results.symbols.len() as u64;
                     }
                     let updated = tx.execute(
                         "UPDATE paths SET blob_hash = ?2, language = ?3 WHERE path = ?1",
@@ -103,6 +118,7 @@ impl<'a> FactsWriter<'a> {
                 }
             }
         }
+        before_commit(&tx, &applied)?;
         tx.commit()?;
         Ok(applied)
     }

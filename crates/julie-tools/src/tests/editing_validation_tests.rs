@@ -161,3 +161,20 @@ fn test_unified_diff_deletion_does_not_cascade() {
         diff
     );
 }
+
+#[test]
+fn large_diff_keeps_shifted_context_between_distant_edits() {
+    let middle = (0..6000).map(|i| format!("row {i}\n")).collect::<String>();
+    let before = format!("old\n{middle}end\n");
+    let after = format!("new\nextra\n{middle}updated\n");
+    let diff = format_unified_diff(&before, &after, "large.txt");
+    assert!(diff.contains("-old\n+new\n+extra\n"));
+    assert!(diff.contains("-end\n+updated\n"));
+    assert!(!diff.contains("row 3000"));
+}
+
+#[test]
+fn diff_shows_a_final_newline_change() {
+    let diff = format_unified_diff("first\nlast", "first\nlast\n", "file.txt");
+    assert!(diff.contains("-last\n\\ No newline at end of file\n+last\n"));
+}

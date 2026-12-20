@@ -98,23 +98,15 @@ async fn run_service_command(args: &julie::cli::ServiceArgs) -> anyhow::Result<(
         }
         Some(julie::cli::ServiceAction::Stop) => {
             let paths = julie_core::paths::RegistryPaths::try_new()?;
-            if let Ok(Some(record)) = julie::service::discovery::read_record(&paths) {
-                let client = julie::service::client::ServiceClient::from_record(&record);
-                let _ = client.post_shutdown().await;
+            if let Some(record) = julie::service::discovery::read_record(&paths)? {
+                stop_service(&paths, &record).await?;
             }
             println!("stopped");
         }
         Some(julie::cli::ServiceAction::Restart) => {
             let paths = julie_core::paths::RegistryPaths::try_new()?;
-            if let Ok(Some(record)) = julie::service::discovery::read_record(&paths) {
-                let client = julie::service::client::ServiceClient::from_record(&record);
-                let _ = client.post_shutdown().await;
-                for _ in 0..300 {
-                    if !julie::service::discovery::pid_alive(record.pid) {
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                }
+            if let Some(record) = julie::service::discovery::read_record(&paths)? {
+                stop_service(&paths, &record).await?;
             }
             let client = julie::service::client::connect_or_start(
                 &paths,
@@ -126,6 +118,30 @@ async fn run_service_command(args: &julie::cli::ServiceArgs) -> anyhow::Result<(
         }
     }
     Ok(())
+}
+
+async fn stop_service(
+    paths: &julie_core::paths::RegistryPaths,
+    record: &julie::service::discovery::ServiceRecord,
+) -> anyhow::Result<()> {
+    if julie::service::discovery::read_record(paths)?.as_ref() != Some(record) {
+        return Ok(());
+    }
+    if !julie::service::discovery::pid_alive(record.pid) {
+        return Ok(());
+    }
+
+    let client = julie::service::client::ServiceClient::from_record(record);
+    client.post_shutdown().await?.error_for_status()?;
+
+    for _ in 0..300 {
+        if julie::service::discovery::read_record(paths)?.as_ref() != Some(record) {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    anyhow::bail!("timed out waiting for the Julie service to stop")
 }
 
 /// Run tools discovery (list/schema) and replay subcommands.

@@ -1,4 +1,4 @@
-//! MCP protocol adapter for rmcp 3.0.1 and date-versioned protocol 2026-07-28.
+//! MCP protocol adapter for rmcp 3.9.0 and date-versioned protocol 2026-07-28.
 //!
 //! Bridges rmcp JSON-RPC request structures to Julie's transport-neutral
 //! [`RequestEngine`], ensuring identical execution policy, access classes,
@@ -12,7 +12,7 @@ use rmcp::RoleServer;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ErrorCode, ErrorData as McpError,
     Implementation, InitializeRequestParams, ListToolsResult, MetaObject, ProtocolVersion,
-    ResultType, ServerCapabilities, ServerInfo, Tool,
+    ResultType, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
 use serde_json::{Map, Value, json};
@@ -20,8 +20,7 @@ use serde_json::{Map, Value, json};
 use crate::request_engine::RequestEngine;
 use crate::request_engine::catalog::{ToolCatalog, ToolInfo};
 use crate::request_engine::types::{
-    RequestContext as AppRequestContext, RequestFailure, RequestOrigin, SemanticMode, ToolReply,
-    ToolRequest,
+    RequestContext as AppRequestContext, RequestFailure, RequestOrigin, ToolReply, ToolRequest,
 };
 
 /// Supported protocol versions in order of preference (modern primary first).
@@ -45,11 +44,11 @@ pub fn julie_protocol_versions() -> Vec<ProtocolVersion> {
 /// Agent instructions embedded at compile time; served on every MCP `initialize`.
 pub const AGENT_INSTRUCTIONS: &str = include_str!("../../JULIE_AGENT_INSTRUCTIONS.md");
 
-pub fn get_server_info(instructions: Option<String>) -> ServerInfo {
+pub fn get_server_info(instructions: Option<String>) -> ServerConfig {
     let server_info = Implementation::new("Julie", env!("CARGO_PKG_VERSION"))
         .with_title("Julie - Code Intelligence Server");
 
-    let mut info = ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+    let mut info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
         .with_server_info(server_info)
         .with_protocol_version(ProtocolVersion::V_2026_07_28);
 
@@ -256,7 +255,7 @@ impl McpAdapter {
             .map(mcp_tool)
     }
 
-    pub fn get_info(&self) -> ServerInfo {
+    pub fn get_info(&self) -> ServerConfig {
         get_server_info(self.instructions.clone())
     }
 }
@@ -304,7 +303,7 @@ fn call_client_from_meta(
 }
 
 impl rmcp::ServerHandler for McpAdapter {
-    fn get_info(&self) -> ServerInfo {
+    fn get_info(&self) -> ServerConfig {
         self.get_info()
     }
 
@@ -316,7 +315,7 @@ impl rmcp::ServerHandler for McpAdapter {
         &self,
         request: InitializeRequestParams,
         context: RequestContext<RoleServer>,
-    ) -> Result<ServerInfo, McpError> {
+    ) -> Result<ServerConfig, McpError> {
         if context.peer.peer_info().is_none() {
             context.peer.set_peer_info(request);
         }

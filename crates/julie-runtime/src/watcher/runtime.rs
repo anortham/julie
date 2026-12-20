@@ -118,11 +118,17 @@ impl QueueRuntime {
             self.mark_rescan_pending_due_to_cancelled_gate(context);
             return None;
         }
-        Some(
-            self.mutation_gate_registry
-                .acquire(&self.workspace_id)
-                .await,
+        let guard = super::observability::timed_acquire_gate_with_registry_or_cancelled(
+            &self.mutation_gate_registry,
+            &self.workspace_id,
+            Duration::from_millis(100),
+            &self.cancel_flag,
         )
+        .await;
+        if guard.is_none() {
+            self.mark_rescan_pending_due_to_cancelled_gate(context);
+        }
+        guard
     }
 
     fn mark_rescan_pending_due_to_cancelled_gate(&self, context: &str) {

@@ -14,6 +14,7 @@ struct Fixture {
     store: Arc<CheckoutStore>,
     indexer: IncrementalIndexer,
     runtime: SharedIndexingRuntime,
+    mutation_gates: Arc<Registry>,
 }
 
 fn fixture() -> Fixture {
@@ -24,12 +25,13 @@ fn fixture() -> Fixture {
             .unwrap(),
     );
     let runtime = IndexingRuntimeState::shared();
+    let mutation_gates = Arc::new(Registry::new());
     let indexer = IncrementalIndexer::new_with_mutation_gate_registry(
         root.path().to_path_buf(),
         Arc::clone(&store),
         Arc::new(RwLock::new(None)),
         Arc::clone(&runtime),
-        Arc::new(Registry::new()),
+        Arc::clone(&mutation_gates),
     )
     .unwrap();
     Fixture {
@@ -38,7 +40,195 @@ fn fixture() -> Fixture {
         store,
         indexer,
         runtime,
+        mutation_gates,
     }
+}
+
+#[tokio::test]
+async fn watcher_shutdown_drains_pending_events_when_gate_is_available() {
+    let mut fixture = fixture();
+    fixture
+        .indexer
+        .skip_native_registration_for_test(Duration::from_secs(1));
+    fixture.indexer.start_watching().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let source = fixture.root.path().join("shutdown.rs");
+    std::fs::write(&source, "fn drained_on_shutdown() {}\n").unwrap();
+    enqueue(&fixture.indexer, source).await;
+
+    fixture.indexer.stop().await.unwrap();
+
+    assert_eq!(
+        symbol_names(&fixture.store, "shutdown.rs"),
+        ["drained_on_shutdown"]
+    );
+    assert!(!fixture.indexer.needs_rescan.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn watcher_shutdown_marks_rescan_when_mutation_gate_is_busy() {
+    let mut fixture = fixture();
+    fixture
+        .indexer
+        .skip_native_registration_for_test(Duration::from_secs(1));
+    fixture.indexer.start_watching().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let source = fixture.root.path().join("shutdown-busy.rs");
+    std::fs::write(&source, "fn pending_after_shutdown() {}\n").unwrap();
+    enqueue(&fixture.indexer, source).await;
+    let workspace_id =
+        crate::workspace::registry::generate_workspace_id(fixture.root.path().to_str().unwrap())
+            .unwrap();
+    let _gate = fixture.mutation_gates.acquire(&workspace_id).await;
+
+    tokio::time::timeout(Duration::from_secs(2), fixture.indexer.stop())
+        .await
+        .expect("shutdown must not wait for a busy mutation gate")
+        .unwrap();
+
+    assert!(fixture.indexer.needs_rescan.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn watcher_shutdown_interrupts_a_rescan_already_waiting_for_the_gate() {
+    let mut fixture = fixture();
+    let workspace_id =
+        crate::workspace::registry::generate_workspace_id(fixture.root.path().to_str().unwrap())
+            .unwrap();
+    let _gate = fixture.mutation_gates.acquire(&workspace_id).await;
+    fixture
+        .indexer
+        .skip_native_registration_for_test(Duration::from_secs(60));
+    fixture.indexer.needs_rescan.store(true, Ordering::Release);
+    fixture.indexer.start_watching().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while fixture.indexer.needs_rescan.load(Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("worker did not claim the rescan");
+    tokio::time::timeout(Duration::from_secs(2), fixture.indexer.stop())
+        .await
+        .expect("shutdown must interrupt the gate wait")
+        .unwrap();
+    assert!(fixture.indexer.needs_rescan.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn watcher_stop_drains_notifications_before_queue_shutdown() {
+    let mut fixture = fixture();
+    fixture
+        .indexer
+        .skip_native_registration_for_test(Duration::from_secs(1));
+    let resume_event_task = fixture.indexer.pause_event_task_for_test();
+    fixture.indexer.start_watching().await.unwrap();
+
+    let source = fixture.root.path().join("last-notification.rs");
+    std::fs::write(&source, "fn indexed_before_shutdown() {}\n").unwrap();
+    fixture
+        .indexer
+        .send_event_for_test(Event::new(EventKind::Create(CreateKind::File)).add_path(source));
+    fixture.indexer.wait_for_paused_event_for_test().await;
+
+    let stop = fixture.indexer.stop();
+    tokio::pin!(stop);
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    resume_event_task.add_permits(1);
+    stop.await.unwrap();
+
+    assert_eq!(
+        symbol_names(&fixture.store, "last-notification.rs"),
+        ["indexed_before_shutdown"]
+    );
+}
+
+#[tokio::test]
+async fn watcher_reconciliation_skips_unchanged_upserts_and_keeps_changes() {
+    let fixture = fixture();
+    let unchanged = fixture.root.path().join("unchanged.rs");
+    let changed = fixture.root.path().join("changed.rs");
+    let removed = fixture.root.path().join("removed.rs");
+    let symbol_less = fixture.root.path().join("symbol-less.rs");
+    let staging = fixture.root.path().join("staging.rs");
+    std::fs::write(&unchanged, "fn unchanged_fact() {}\n").unwrap();
+    std::fs::write(&changed, "fn before_reconcile() {}\n").unwrap();
+    std::fs::write(&removed, "fn removed_fact() {}\n").unwrap();
+    std::fs::write(&symbol_less, "").unwrap();
+    std::fs::write(&staging, "fn recovered_graph_fact() {}\n").unwrap();
+    enqueue(&fixture.indexer, unchanged).await;
+    enqueue(&fixture.indexer, changed.clone()).await;
+    enqueue(&fixture.indexer, removed.clone()).await;
+    enqueue(&fixture.indexer, symbol_less.clone()).await;
+    enqueue(&fixture.indexer, staging.clone()).await;
+    fixture.indexer.process_pending_changes().await.unwrap();
+
+    std::fs::write(&changed, "fn after_reconcile() {}\n").unwrap();
+    std::fs::remove_file(&removed).unwrap();
+    std::fs::write(fixture.root.path().join("added.rs"), "fn added_fact() {}\n").unwrap();
+    let connection =
+        rusqlite::Connection::open(fixture._facts.path().join("facts.sqlite")).unwrap();
+    let staged_hash: String = connection
+        .query_row(
+            "SELECT blob_hash FROM paths WHERE path = 'staging.rs'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE paths SET blob_hash = ?1 WHERE path = 'symbol-less.rs'",
+            [&staged_hash],
+        )
+        .unwrap();
+    connection
+        .execute("DELETE FROM paths WHERE path = 'staging.rs'", [])
+        .unwrap();
+    drop(connection);
+    std::fs::write(&symbol_less, "fn recovered_graph_fact() {}\n").unwrap();
+    std::fs::remove_file(&staging).unwrap();
+
+    let reconciliation = crate::workspace::reconcile::reconcile_workspace_with(
+        &fixture.store,
+        fixture.root.path(),
+        |path| std::fs::read(path),
+    )
+    .unwrap();
+
+    assert!(!reconciliation.changes.iter().any(|change| matches!(
+        change,
+        julie_index::checkout_store::PathChange::Upsert { path, .. } if path == "unchanged.rs"
+    )));
+    assert!(reconciliation.changes.iter().any(|change| matches!(
+        change,
+        julie_index::checkout_store::PathChange::Upsert { path, .. } if path == "changed.rs"
+    )));
+    assert!(reconciliation.changes.iter().any(|change| matches!(
+        change,
+        julie_index::checkout_store::PathChange::Upsert { path, .. } if path == "added.rs"
+    )));
+    assert!(reconciliation.changes.iter().any(|change| matches!(
+        change,
+        julie_index::checkout_store::PathChange::Upsert { path, .. } if path == "symbol-less.rs"
+    )));
+    assert!(reconciliation.changes.iter().any(|change| matches!(
+        change,
+        julie_index::checkout_store::PathChange::Remove { path } if path == "removed.rs"
+    )));
+    let workspace_id =
+        crate::workspace::registry::generate_workspace_id(fixture.root.path().to_str().unwrap())
+            .unwrap();
+    let guard = fixture.mutation_gates.acquire(&workspace_id).await;
+    fixture
+        .store
+        .apply(&reconciliation.changes, &guard)
+        .unwrap();
+    assert_eq!(
+        symbol_names(&fixture.store, "symbol-less.rs"),
+        ["recovered_graph_fact"]
+    );
 }
 
 fn symbol_names(store: &CheckoutStore, path: &str) -> Vec<String> {

@@ -128,8 +128,8 @@ fn insert_identifiers(
     let mut stmt = tx.prepare_cached(
         "INSERT INTO identifiers (blob_hash, ordinal, name, kind,
             start_line, start_col, end_line, end_col, start_byte, end_byte,
-            containing_ordinal, receiver_type, code_context, confidence)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            containing_ordinal, receiver_type, code_context, confidence, metadata)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
     )?;
     for (ordinal, i) in results.identifiers.iter().enumerate() {
         stmt.execute(params![
@@ -147,6 +147,7 @@ fn insert_identifiers(
             i.receiver_type,
             i.code_context,
             i.confidence,
+            metadata_json(&i.metadata)?,
         ])?;
     }
     Ok(())

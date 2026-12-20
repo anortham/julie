@@ -23,7 +23,7 @@ use rmcp::{
     handler::server::tool::ToolRouter,
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, InitializeRequestParams,
-        ListToolsResult, ServerInfo, Tool,
+        ListToolsResult, ServerConfig, Tool,
     },
     service::{NotificationContext, RequestContext},
 };
@@ -1598,7 +1598,7 @@ impl ServerHandler for JulieServerHandler {
         std::borrow::Cow::Borrowed(mcp_adapter::JULIE_PROTOCOL_VERSIONS)
     }
 
-    fn get_info(&self) -> ServerInfo {
+    fn get_info(&self) -> ServerConfig {
         mcp_adapter::get_server_info(self.load_agent_instructions())
     }
 
@@ -1606,7 +1606,7 @@ impl ServerHandler for JulieServerHandler {
         &self,
         request: InitializeRequestParams,
         context: RequestContext<RoleServer>,
-    ) -> Result<ServerInfo, McpError> {
+    ) -> Result<ServerConfig, McpError> {
         if context.peer.peer_info().is_none() {
             context.peer.set_peer_info(request);
         }

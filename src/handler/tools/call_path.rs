@@ -14,7 +14,7 @@ use crate::tools::metrics::session::ToolCallReport;
 impl JulieServerHandler {
     #[tool(
         name = "call_path",
-        description = "Find one shortest call-graph path between two symbols. Use it for \"how does A reach B?\" questions or to trace one caller chain between two known symbols. Traverses calls, instantiations, and overrides only; use `from_file_path` / `to_file_path` when shared names are ambiguous. Returns a compact hop list when a path exists, or found=false with a short diagnostic when it does not.",
+        description = "Find one shortest call-graph path between two symbols. Use it for \"how does A reach B?\" questions or to trace one caller chain between two known symbols. Traverses calls and instantiations only; use `from_file_path` / `to_file_path` when shared names are ambiguous. Returns a compact hop list when a path exists, or found=false with a short diagnostic when it does not.",
         annotations(
             title = "Call Path",
             read_only_hint = true,

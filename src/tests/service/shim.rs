@@ -191,6 +191,43 @@ async fn shim_forwards_a_legacy_initialize_sequence_without_modern_metadata() {
 }
 
 #[tokio::test]
+async fn shim_rejects_non_object_tool_call_params_and_meta_and_keeps_serving() {
+    let running = Running::start(None).await;
+    let client = connect_or_start(&running.paths, || Ok(())).await.unwrap();
+    let input = format!(
+        "{}\n{}\n{}\n",
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":"invalid"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"_meta":"invalid"}}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"_meta":meta()}}),
+    );
+    let mut output = Vec::new();
+
+    forward(
+        &running.paths,
+        &|| Ok(()),
+        client,
+        tokio::io::BufReader::new(input.as_bytes()),
+        &mut output,
+    )
+    .await
+    .unwrap();
+
+    let mut replies: Vec<Value> = String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    replies.sort_by_key(|reply| reply["id"].as_u64());
+    assert_eq!(replies.len(), 3);
+    assert_eq!(replies[0]["id"], 1);
+    assert!(replies[0]["error"].is_object());
+    assert_eq!(replies[1]["id"], 2);
+    assert!(replies[1]["error"].is_object());
+    assert_eq!(replies[2]["id"], 3);
+    assert!(replies[2]["result"]["tools"].is_array());
+}
+
+#[tokio::test]
 async fn shim_does_not_infer_a_workspace_for_tool_calls() {
     let running = Running::start(None).await;
     let client = connect_or_start(&running.paths, || Ok(())).await.unwrap();

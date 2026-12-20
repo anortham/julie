@@ -15,7 +15,7 @@ julie-pipeline = { path = "../julie-pipeline" }
 julie-context  = { path = "../julie-context" }
 
 # Julie extractors (symbol types, language parsers)
-julie-extractors = { git = "https://github.com/anortham/julie-extractors", tag = "v3.7.2", features = ["syntax-api"] }
+julie-extractors = { git = "https://github.com/anortham/julie-extractors", tag = "v3.13.0", features = ["syntax-api"] }
 
 # MCP schema derives (JsonSchema on tool param structs)
 schemars = "1.0"
@@ -33,7 +33,7 @@ uuid = { version = "1.10", features = ["v4", "serde"] }
 tantivy = "0.26.0"
 
 # Database (rusqlite::params! macro used in get_context/task_signals)
-rusqlite = { version = "0.39.0", features = ["bundled"] }
+rusqlite = { version = "0.41.0", features = ["bundled"] }
 
 # Regex (used by refactoring rename tool)
 regex = "1.11"

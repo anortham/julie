@@ -93,6 +93,14 @@ pub struct IdentifierRow {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct IdentifierMetadataRow {
+    pub path: String,
+    pub blob_hash: String,
+    pub ordinal: u32,
+    pub metadata: HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct RelationshipRow {
     pub blob_hash: String,
     pub ordinal: u32,

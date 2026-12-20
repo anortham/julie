@@ -225,3 +225,43 @@ fn service_stop_exits_the_service() {
     let status = svc.wait().unwrap();
     assert!(status.success());
 }
+
+#[test]
+fn service_stop_reports_a_rejected_shutdown_request() {
+    let home = home();
+    let mut service = Command::new(bin())
+        .env("JULIE_HOME", home.path())
+        .env("JULIE_SERVICE_IDLE_SECS", "0")
+        .arg("service")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let path = service_json(&home);
+    assert!(wait_for(&path, true, Duration::from_secs(5)));
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let token = record["token"].clone();
+    record["token"] = "invalid-token".into();
+    std::fs::write(&path, record.to_string()).unwrap();
+
+    let rejected = Command::new(bin())
+        .env("JULIE_HOME", home.path())
+        .args(["service", "stop"])
+        .output()
+        .unwrap();
+
+    record["token"] = token;
+    std::fs::write(path, record.to_string()).unwrap();
+    let stopped = Command::new(bin())
+        .env("JULIE_HOME", home.path())
+        .args(["service", "stop"])
+        .output()
+        .unwrap();
+    assert!(stopped.status.success());
+    let _ = service.wait();
+
+    assert!(!rejected.status.success());
+    assert!(!String::from_utf8_lossy(&rejected.stdout).contains("stopped"));
+    assert!(!String::from_utf8_lossy(&rejected.stderr).trim().is_empty());
+}

@@ -1,3 +1,4 @@
+mod analysis;
 pub mod cli;
 mod extract_write;
 pub mod info;

@@ -8,7 +8,7 @@ authors = ["Alan"]
 license = "MIT"
 
 [workspace.dependencies]
-rmcp = { version = "=3.0.1" }
+rmcp = { version = "=3.9.0" }
 
 [package]
 name = "julie"
@@ -31,7 +31,7 @@ path = "src/main.rs"
 # Language/parser work happens in anortham/julie-extractors; re-pin the tag here and sync
 # SEMANTIC_INDEX_ENGINE_VERSION (crates/julie-facts/src/version.rs) to the
 # tag's EXTRACTION_CONTRACT_VERSION so the changed extraction shape forces a reindex.
-julie-extractors = { git = "https://github.com/anortham/julie-extractors", tag = "v3.7.2", features = ["syntax-api"] }
+julie-extractors = { git = "https://github.com/anortham/julie-extractors", tag = "v3.13.0", features = ["syntax-api"] }
 
 # Julie leaf crate (bottom of the workspace DAG — no handler/tools/daemon deps)
 julie-core = { path = "crates/julie-core" }
@@ -77,7 +77,7 @@ serde_json = "1.0"
 toml = "0.8"
 
 # Database
-rusqlite = { version = "0.39.0", features = ["bundled"] }
+rusqlite = { version = "0.41.0", features = ["backup", "bundled"] }
 
 # Full-text search engine with custom code tokenizer
 tantivy = "0.26.0"
