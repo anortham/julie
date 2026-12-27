@@ -15,24 +15,17 @@ briefId: julie-world-class-systems-program
 type: checkpoint
 context: User asked to investigate the standalone initialization race observed
   after the tree-sitter release-binary dogfood restart.
-impact: Concurrent standalone processes now serialize SQLite schema setup through
-  a per-database advisory init lock. This prevents both observed failure modes:
-  `database is locked` during WAL setup and `table symbol_vectors already exists`
-  during migration 010.
+impact: "Concurrent standalone processes now serialize SQLite schema setup through a per-database advisory init lock. This prevents both observed failure modes: `database is locked` during WAL setup and `table symbol_vectors already exists` during migration 010."
 evidence:
-  - Two concurrent standalone searches against a fresh disposable workspace
-    reproduced the race before the fix with `Failed to enable WAL mode:
-    database is locked`.
-  - `cargo nextest run --lib symbol_database_new_serializes_concurrent_initialization`
-    failed before the fix with WAL lock and `symbol_vectors` migration errors.
+  - "Two concurrent standalone searches against a fresh disposable workspace reproduced the race before the fix with `Failed to enable WAL mode: database is locked`."
+  - "`cargo nextest run --lib symbol_database_new_serializes_concurrent_initialization` failed before the fix with WAL lock and `symbol_vectors` migration errors."
   - The same exact regression test passed after adding the init lock.
   - A rebuilt debug CLI survived five two-process standalone search races
     against tiny git workspaces with both searches finding their target symbols.
-  - `cargo fmt --check` passed.
-  - `git diff --check` passed.
-  - `cargo nextest run --lib test_run_cli_tool_standalone_definition_search_uses_bootstrapped_index`
-    passed.
-  - `cargo xtask test changed` fell back to dev and passed 22 buckets in 332.4s.
+  - "`cargo fmt --check` passed."
+  - "`git diff --check` passed."
+  - "`cargo nextest run --lib test_run_cli_tool_standalone_definition_search_uses_bootstrapped_index` passed."
+  - "`cargo xtask test changed` fell back to dev and passed 22 buckets in 332.4s."
 symbols:
   - SymbolDatabase::new
   - symbol_database_new_serializes_concurrent_initialization

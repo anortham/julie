@@ -1,9 +1,9 @@
 ---
 id: machine-service-one-rust-service-per-machine-repla
 title: Julie revival Plans 4 and 5
-status: active
+status: archived
 created: 2026-09-09T21:12:03.049Z
-updated: 2026-09-14T15:53:53.547Z
+updated: 2026-12-27T22:55:37.000Z
 tags:
   - revival
   - plan-4
