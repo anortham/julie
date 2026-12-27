@@ -1,9 +1,9 @@
 ---
 id: revive-julie-for-a-fair-full-function-comparison-w
 title: Revive Julie for a fair full-function comparison with Miller
-status: active
+status: archived
 created: 2026-09-07T17:19:15.993Z
-updated: 2026-09-07T20:43:36.966Z
+updated: 2026-12-27T22:55:37.000Z
 tags:
   - julie-revival
   - miller-comparison

@@ -1,9 +1,9 @@
 ---
 id: julie-rescue-de-slop-packaging-keep-the-moat
 title: Julie Maintenance Mode; v2.16 compatibility upgrade approved
-status: active
+status: archived
 created: 2026-06-03T14:35:36.960Z
-updated: 2026-07-19T22:36:41.760Z
+updated: 2026-12-27T22:55:37.000Z
 tags:
   - julie
   - maintenance-mode

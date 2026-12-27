@@ -1,9 +1,9 @@
 ---
 id: julie-recovery-and-comparison-baseline
 title: Julie recovery and comparison baseline
-status: active
+status: archived
 created: 2026-09-23T21:25:01.007Z
-updated: 2026-09-23T22:45:08Z
+updated: 2026-12-27T22:55:37.000Z
 tags:
   - revival
   - recovery
