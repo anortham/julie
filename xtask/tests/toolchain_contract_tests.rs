@@ -592,3 +592,15 @@ fn release_qualification_rejects_invalid_archives_and_partial_public_assets() {
             .contains("public archive checksum mismatch")
     );
 }
+
+#[test]
+fn native_workflows_keep_windows_cargo_checkouts_below_the_path_limit() {
+    for workflow in [
+        read_repo_file(".github/workflows/release.yml"),
+        read_repo_file(".github/workflows/native-qualification.yml"),
+    ] {
+        let shorten = workflow.find("CARGO_HOME=C:\\c").unwrap();
+        let build = workflow.find("cargo build --release").unwrap();
+        assert!(shorten < build);
+    }
+}

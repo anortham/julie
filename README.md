@@ -7,7 +7,7 @@ A cross-platform code intelligence server built in Rust, providing LSP-quality f
 ## Project status
 
 Julie remains available for users who prefer its search and navigation tools.
-The current source is v8.1.0, with a machine service, stdio shim, and native
+The current source is v8.1.1, with a machine service, stdio shim, and native
 semantic sidecar. Operational fixes and extractor updates continue here.
 
 [Miller](https://github.com/anortham/miller) and
