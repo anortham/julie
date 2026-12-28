@@ -1,6 +1,6 @@
 //! MCP Compatibility Layer
 //!
-//! This module provides compatibility types and helpers for rmcp 3.0.1,
+//! This module provides compatibility types and helpers for rmcp 3.9.0,
 //! bridging older Content/TextContent APIs to modern ContentBlock models
 //! and exposing protocol versioning helpers.
 

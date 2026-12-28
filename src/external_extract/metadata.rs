@@ -46,37 +46,34 @@ pub struct ExternalExtractMetadata {
 }
 
 pub fn open_facts_store(db_path: &Path, strict_schema: bool) -> Result<FactsStore> {
-    validate_facts_schema_policy(db_path, strict_schema)?;
     match FactsStore::open(db_path)? {
-        Opened::Ready(store) => Ok(store),
-        Opened::VersionMismatch {
-            found_schema,
-            found_engine,
-        } => Err(anyhow!(
-            "facts.sqlite version mismatch: schema {found_schema}, engine {found_engine}"
-        )),
-    }
-}
-
-pub fn validate_facts_schema_policy(db_path: &Path, strict_schema: bool) -> Result<()> {
-    if !db_path.exists() {
-        return Ok(());
-    }
-    match FactsStore::open(db_path)? {
-        Opened::Ready(_) => Ok(()),
+        Opened::Ready(store) => {
+            store.conn().execute_batch(
+                "CREATE TEMP TRIGGER preserve_external_symbols
+                 BEFORE UPDATE OF blob_hash ON main.paths
+                 WHEN OLD.blob_hash <> NEW.blob_hash
+                  AND EXISTS (SELECT 1 FROM symbols WHERE blob_hash = OLD.blob_hash)
+                  AND NOT EXISTS (SELECT 1 FROM symbols WHERE blob_hash = NEW.blob_hash)
+                 BEGIN
+                    SELECT RAISE(ABORT, 'extraction for ' || OLD.path || ' would remove existing symbols');
+                 END;",
+            )?;
+            Ok(store)
+        }
         Opened::VersionMismatch {
             found_schema,
             found_engine,
         } => {
-            if strict_schema {
-                Err(anyhow!(
-                    "facts.sqlite version mismatch: schema {found_schema}, engine {found_engine}"
-                ))
+            let guidance = if found_schema > FACTS_SCHEMA_VERSION {
+                "use a newer Julie binary"
+            } else if strict_schema {
+                "strict schema mode requires a matching database"
             } else {
-                Err(anyhow!(
-                    "facts.sqlite version mismatch: schema {found_schema}, engine {found_engine}; delete the file and rerun extract"
-                ))
-            }
+                "back up the database and rerun extract scan --force"
+            };
+            Err(anyhow!(
+                "facts.sqlite version mismatch: schema {found_schema}, engine {found_engine}; {guidance}"
+            ))
         }
     }
 }
@@ -122,6 +119,18 @@ pub fn ensure_external_extract_metadata_with_root_policy(
         return Err(anyhow!(
             "root path mismatch: database has '{existing_root}', requested '{normalized_root_path}'; rerun extract scan --force to rebuild for the new root"
         ));
+    }
+
+    if existing.contains_key("revision")
+        && let Some(metadata) = metadata_from_map(&existing)?
+        && metadata.root_path == normalized_root_path
+        && metadata.workspace_id == workspace_id
+        && metadata.julie_version == env!("CARGO_PKG_VERSION")
+        && metadata.sqlite_schema_version == FACTS_SCHEMA_VERSION
+        && metadata.extract_contract_version == EXTRACT_CONTRACT_VERSION
+        && metadata.hash_algorithm == EXTRACT_HASH_ALGORITHM
+    {
+        return Ok(metadata);
     }
 
     let created_at = existing
@@ -177,20 +186,27 @@ pub fn mark_external_extract_analysis_current(
     store: &FactsStore,
     analyzed_revision: Option<i64>,
 ) -> Result<()> {
+    mark_external_extract_analysis_current_on(store.conn(), analyzed_revision)
+}
+
+pub(crate) fn mark_external_extract_analysis_current_on(
+    conn: &rusqlite::Connection,
+    analyzed_revision: Option<i64>,
+) -> Result<()> {
     let now = unix_timestamp()?;
-    store.conn().execute(
+    conn.execute(
         "INSERT INTO meta (key, value) VALUES ('analysis_state', ?1)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         ["current"],
     )?;
-    store.conn().execute(
+    conn.execute(
         "INSERT INTO meta (key, value) VALUES ('analyzed_revision', ?1)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         [analyzed_revision
             .map(|revision| revision.to_string())
             .unwrap_or_default()],
     )?;
-    store.conn().execute(
+    conn.execute(
         "INSERT INTO meta (key, value) VALUES ('updated_at', ?1)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         [now.to_string()],
@@ -226,7 +242,7 @@ pub(crate) fn metadata_from_map(
     }))
 }
 
-fn load_metadata_map(store: &FactsStore) -> Result<HashMap<String, String>> {
+pub(super) fn load_metadata_map(store: &FactsStore) -> Result<HashMap<String, String>> {
     let mut stmt = store.conn().prepare("SELECT key, value FROM meta")?;
     let rows = stmt.query_map([], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -240,6 +256,11 @@ fn load_metadata_map(store: &FactsStore) -> Result<HashMap<String, String>> {
 }
 
 fn write_metadata(store: &FactsStore, metadata: &ExternalExtractMetadata) -> Result<()> {
+    let tx = store.conn().unchecked_transaction()?;
+    tx.execute(
+        "INSERT OR IGNORE INTO meta (key, value) VALUES ('revision', '0')",
+        [],
+    )?;
     for (key, value) in [
         ("julie_version", metadata.julie_version.clone()),
         (
@@ -264,12 +285,13 @@ fn write_metadata(store: &FactsStore, metadata: &ExternalExtractMetadata) -> Res
                 .unwrap_or_default(),
         ),
     ] {
-        store.conn().execute(
+        tx.execute(
             "INSERT INTO meta (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, value],
         )?;
     }
+    tx.commit()?;
     Ok(())
 }
 

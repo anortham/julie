@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use julie_core::file_policy::{
     ExtractionMode, detect_language_for_indexing, determine_extraction_mode,
 };
-use julie_extractors::ExtractionResults;
+use julie_extractors::{ExtractionResults, detect_language_for_path};
 use julie_facts::rows::{Normalization, TestRoleConfig};
 use julie_facts::{Extractor, FactsStore, PathChange};
 
@@ -17,11 +17,21 @@ pub(crate) struct RootExtractor {
 
 impl Extractor for RootExtractor {
     fn extract(&self, path: &str, content: &str, language: &str) -> ExtractionResults {
+        self.try_extract(path, content, language)
+            .unwrap_or_else(|_| ExtractionResults::empty())
+    }
+
+    fn try_extract(&self, path: &str, content: &str, language: &str) -> Result<ExtractionResults> {
         match determine_extraction_mode(language, content) {
-            ExtractionMode::TextOnly => ExtractionResults::empty(),
+            ExtractionMode::TextOnly => Ok(ExtractionResults::empty()),
+            ExtractionMode::ParserBacked
+                if detect_language_for_path(Path::new(path), content).is_none() =>
+            {
+                Ok(ExtractionResults::empty())
+            }
             ExtractionMode::ParserBacked => {
                 julie_extractors::extract_canonical(path, content, &self.root)
-                    .unwrap_or_else(|_| ExtractionResults::empty())
+                    .with_context(|| format!("extraction failed for '{path}' ({language})"))
             }
         }
     }
@@ -46,27 +56,6 @@ pub(crate) fn extract_normalization() -> Normalization {
         })
         .collect();
     Normalization { test_roles }
-}
-
-pub(crate) fn reject_empty_replace(
-    store: &FactsStore,
-    extractor: &RootExtractor,
-    path: &str,
-    bytes: &[u8],
-    language: &str,
-) -> Result<()> {
-    let existing = store.reader().symbols_for_paths(&[path])?;
-    if existing.is_empty() {
-        return Ok(());
-    }
-    let results = extractor.extract(path, &String::from_utf8_lossy(bytes), language);
-    if results.symbols.is_empty() {
-        return Err(anyhow!(
-            "extraction for '{path}' would remove existing symbols ({})",
-            existing.len()
-        ));
-    }
-    Ok(())
 }
 
 pub(crate) fn upsert_change(root: &Path, file_path: &Path) -> Result<PathChange> {

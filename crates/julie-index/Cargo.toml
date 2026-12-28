@@ -10,7 +10,7 @@ description = "Search + analysis layer above julie-core — Tantivy indexing, sc
 # Julie workspace crates
 julie-core = { path = "../julie-core" }
 julie-facts = { path = "../julie-facts" }
-julie-extractors = { git = "https://github.com/anortham/julie-extractors", tag = "v3.7.2" }
+julie-extractors = { git = "https://github.com/anortham/julie-extractors", tag = "v3.17.2" }
 
 # Full-text search engine with custom code tokenizer
 tantivy = "0.26.0"
@@ -30,7 +30,7 @@ serde_json = "1.0"
 toml = "0.8"
 
 # Database (analysis queries)
-rusqlite = { version = "0.39.0", features = ["bundled"] }
+rusqlite = { version = "0.41.0", features = ["bundled"] }
 
 # Regex (reranker pattern matching)
 regex = "1.11"

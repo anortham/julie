@@ -3,8 +3,9 @@
 ## Overview
 
 `julie-extractors` parses source code with tree-sitter and emits a stable
-`ExtractionResults` shape for 34 production languages (plus TSX/JSX
-aliases). The crate source now lives in the external
+`ExtractionResults` shape for 39 user-facing language and manifest formats
+across 42 parser inventory labels. JSX and TSX are aliases, while `qmldir` is
+a container format. The crate source now lives in the external
 [`anortham/julie-extractors`](https://github.com/anortham/julie-extractors)
 repo and is consumed here as a pinned git dependency. The public API is the
 canonical entry point `extract_canonical(file_path, content, workspace_root)`
@@ -59,8 +60,8 @@ with twelve fields:
   `import_context`) plus the original `PendingRelationship`. This is
   the contract the cross-file resolver consumes.
 - `identifiers: Vec<Identifier>` — usage locations (call sites,
-  references, member accesses) with `name`, `kind`, `file_path`, and
-  an optional `containing_symbol_id`.
+  references, member accesses) with `name`, `kind`, `file_path`, an optional
+  `containing_symbol_id`, and optional extractor-supplied `metadata`.
 - `types: HashMap<String, TypeInfo>` — symbol-id → type metadata
   for languages with static types.
 - `type_argument_usages: Vec<TypeArgumentUsage>` — ordered and nested
@@ -81,12 +82,13 @@ with twelve fields:
   missing-node spans.
 
 Julie writes these rows to `facts.sqlite`. Its schema version is
-`FACTS_SCHEMA_VERSION` (currently `1`), independently of the extractor
+`FACTS_SCHEMA_VERSION` (currently `2`), independently of the extractor
 contract version. Julie never migrates `facts.sqlite`: a schema or engine-version
 mismatch deletes `indexes/<id>/` and reindexes. Full indexing, external extract,
 and watcher replacement all pass `ExtractionResults` through the same
-normalizer before one atomic canonical write, so every consumer path keeps the
-same enrichment set and cleanup behavior.
+normalizer before one atomic canonical write. Identifier metadata is stored in
+the facts database and can be read separately from graph rows to avoid adding
+metadata allocations to normal graph loads.
 
 See
 `src/base/types.rs` in the external `anortham/julie-extractors` repo
@@ -175,7 +177,7 @@ if let Some(rust) = snap.get("rust") {
 }
 
 // Drift detection
-let _version = EXTRACTION_CONTRACT_VERSION; // "2026-05-11.body-span-v1"
+let _version = EXTRACTION_CONTRACT_VERSION;
 ```
 
 The snapshot is loaded from `capabilities.json` via `include_str!` in the external `anortham/julie-extractors` crate —

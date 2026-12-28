@@ -11,9 +11,9 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::rows::{
-    ComplexityRow, DiagnosticRow, EncoderRow, IdentifierRow, PathRow, RelationshipRow,
-    SourceRegionRow, Span, StructuralFactQuery, StructuralFactRow, SymbolRow, TypeRow, VectorRow,
-    diagnostic_kind_from_str,
+    ComplexityRow, DiagnosticRow, EncoderRow, IdentifierMetadataRow, IdentifierRow, PathRow,
+    RelationshipRow, SourceRegionRow, Span, StructuralFactQuery, StructuralFactRow, SymbolRow,
+    TypeRow, VectorRow, diagnostic_kind_from_str,
 };
 use crate::writer::encoder_row;
 
@@ -150,6 +150,34 @@ impl<'a> FactsReader<'a> {
                     receiver_type: row.get(13)?,
                     code_context: row.get(14)?,
                     confidence: row.get(15)?,
+                })
+            },
+        )
+    }
+
+    pub fn identifier_metadata_for_paths(
+        &self,
+        paths: &[&str],
+    ) -> Result<Vec<IdentifierMetadataRow>> {
+        self.for_paths(
+            paths,
+            "SELECT p.path, i.blob_hash, i.ordinal, i.metadata
+             FROM paths p JOIN identifiers i ON i.blob_hash = p.blob_hash
+             WHERE p.path IN ({paths}) AND i.metadata IS NOT NULL
+             ORDER BY p.path, i.ordinal",
+            |row| {
+                let encoded: String = row.get(3)?;
+                Ok(IdentifierMetadataRow {
+                    path: row.get(0)?,
+                    blob_hash: row.get(1)?,
+                    ordinal: row.get(2)?,
+                    metadata: serde_json::from_str(&encoded).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            3,
+                            rusqlite::types::Type::Text,
+                            Box::new(error),
+                        )
+                    })?,
                 })
             },
         )

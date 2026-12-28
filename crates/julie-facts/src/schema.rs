@@ -64,6 +64,7 @@ CREATE TABLE identifiers (
     receiver_type TEXT,
     code_context TEXT,
     confidence REAL NOT NULL,
+    metadata TEXT,
     PRIMARY KEY (blob_hash, ordinal)
 );
 CREATE INDEX identifiers_name ON identifiers(name);

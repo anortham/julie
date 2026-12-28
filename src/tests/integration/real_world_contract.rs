@@ -36,6 +36,12 @@ macro_rules! sym {
 
 const CASES: &[RealWorldCase] = &[
     RealWorldCase {
+        language: "razor",
+        path: "fixtures/real-world/razor/current-syntax.razor",
+        symbols: &[sym!("Fragment")],
+        identifiers: &["start", "format"],
+    },
+    RealWorldCase {
         language: "bash",
         path: "fixtures/real-world/bash/system-admin-script.sh",
         symbols: &[

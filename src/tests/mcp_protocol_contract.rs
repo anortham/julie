@@ -1,14 +1,14 @@
-//! MCP protocol contract tests for rmcp 3.0.1, date-versioned protocol 2026-07-28,
+//! MCP protocol contract tests for rmcp 3.9.0, date-versioned protocol 2026-07-28,
 //! legacy 2025-11-25 interop, error code mapping, and modern no-init lifecycle.
 
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ClientCapabilities, ClientInfo,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ClientCapabilities, ClientConfig,
     ClientJsonRpcMessage, ClientRequest, ContentBlock, ErrorCode, ErrorData, Implementation,
-    ProtocolVersion, RequestId, RequestMetaObject, ResultType, ServerCapabilities, ServerInfo,
+    ProtocolVersion, RequestId, RequestMetaObject, ResultType, ServerCapabilities, ServerConfig,
     ServerJsonRpcMessage, ServerResult,
 };
 use rmcp::service::{RequestContext, RoleServer};
-use rmcp::{ClientHandler, ServerHandler, ServiceExt};
+use rmcp::{ClientHandler, ClientLifecycleMode, ClientServiceExt, ServerHandler, ServiceExt};
 use serde_json::json;
 use std::borrow::Cow;
 
@@ -39,8 +39,7 @@ fn supported_protocol_versions_order_and_completeness() {
     assert!(versions.contains(&ProtocolVersion::V_2025_06_18));
     assert!(versions.contains(&ProtocolVersion::V_2025_03_26));
     assert!(versions.contains(&ProtocolVersion::V_2024_11_05));
-    // Verify we do NOT rely on LATEST (which in rmcp 3.0.1 is 2025-11-25)
-    assert_ne!(versions[0], ProtocolVersion::LATEST);
+    assert_eq!(versions[1], ProtocolVersion::LATEST_WITH_INITIALIZE);
 }
 
 #[test]
@@ -257,8 +256,8 @@ fn adapt_request_uses_provided_workspace_fallback() {
 struct MockTestMcpServer;
 
 impl ServerHandler for MockTestMcpServer {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("Julie-Test", "1.0.0"))
     }
 
@@ -296,8 +295,8 @@ struct VersionedMockClient {
 }
 
 impl ClientHandler for VersionedMockClient {
-    fn get_info(&self) -> ClientInfo {
-        let mut info = ClientInfo::default();
+    fn get_info(&self) -> ClientConfig {
+        let mut info = ClientConfig::default();
         info.protocol_version = self.version.clone();
         info
     }
@@ -508,11 +507,15 @@ async fn modern_session_receives_complete_result_type_on_wire() {
             .await
     });
 
-    // Modern client negotiating 2026-07-28 via handshake
     let client = VersionedMockClient {
         version: ProtocolVersion::V_2026_07_28,
     }
-    .serve(client_transport)
+    .serve_with_lifecycle(
+        client_transport,
+        ClientLifecycleMode::Discover {
+            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+        },
+    )
     .await
     .expect("modern client connect");
 
@@ -551,7 +554,7 @@ async fn adversarial_mcp_adapter_supported_protocol_versions_advertises_2026_07_
     assert!(versions.contains(&ProtocolVersion::V_2025_06_18));
     assert!(versions.contains(&ProtocolVersion::V_2025_03_26));
     assert!(versions.contains(&ProtocolVersion::V_2024_11_05));
-    assert_ne!(versions[0], ProtocolVersion::LATEST);
+    assert_eq!(versions[1], ProtocolVersion::LATEST_WITH_INITIALIZE);
 }
 
 #[tokio::test]
@@ -575,7 +578,12 @@ async fn adversarial_mcp_adapter_duplex_modern_session_receives_complete_result_
     let client = VersionedMockClient {
         version: ProtocolVersion::V_2026_07_28,
     }
-    .serve(client_transport)
+    .serve_with_lifecycle(
+        client_transport,
+        ClientLifecycleMode::Discover {
+            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+        },
+    )
     .await
     .expect("modern client connect");
 
@@ -840,7 +848,12 @@ async fn adversarial_mcp_adapter_duplex_unknown_tool_returns_32602() {
     let client = VersionedMockClient {
         version: ProtocolVersion::V_2026_07_28,
     }
-    .serve(client_transport)
+    .serve_with_lifecycle(
+        client_transport,
+        ClientLifecycleMode::Discover {
+            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+        },
+    )
     .await
     .expect("client connect");
 
@@ -882,7 +895,12 @@ async fn adversarial_mcp_adapter_duplex_invalid_params_returns_32602() {
     let client = VersionedMockClient {
         version: ProtocolVersion::V_2026_07_28,
     }
-    .serve(client_transport)
+    .serve_with_lifecycle(
+        client_transport,
+        ClientLifecycleMode::Discover {
+            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+        },
+    )
     .await
     .expect("client connect");
 

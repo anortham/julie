@@ -131,7 +131,17 @@ pub(crate) fn fixture_results(path: &str, language: &str) -> ExtractionResults {
         confidence: 1.0,
         receiver_type: Some("Outer".to_string()),
         code_context: None,
-        metadata: None,
+        metadata: Some(HashMap::from([
+            ("arg_count".to_string(), serde_json::json!(2)),
+            (
+                "arg_types".to_string(),
+                serde_json::json!(["String", "usize"]),
+            ),
+            (
+                "import_source".to_string(),
+                serde_json::json!("example::callee"),
+            ),
+        ])),
     };
     let relationship = Relationship {
         id: "rel-1".to_string(),

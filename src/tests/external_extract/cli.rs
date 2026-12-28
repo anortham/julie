@@ -333,3 +333,32 @@ fn external_extract_failed_report_includes_hash_algorithm_in_all_formats() {
         .expect("markdown report formats");
     assert!(markdown.contains("| Hash Algorithm | blake3 |"));
 }
+
+#[tokio::test]
+async fn external_writer_waits_for_database_lock_while_info_remains_available() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("external.sqlite");
+    let lock =
+        std::fs::File::create(dir.path().join("external.sqlite.julie-extract.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let mut args = ExternalExtractArgs {
+        db: db.clone(),
+        root: None,
+        strict_schema: false,
+        ignore_files: Vec::new(),
+        workspace_id: None,
+        analyze: false,
+        command: ExternalExtractCommand::Info,
+    };
+    let info = crate::external_extract::run_external_extract(&args)
+        .await
+        .unwrap();
+    assert_eq!(info.schema_state, Some(ExternalInfoSchemaState::Missing));
+    args.command = ExternalExtractCommand::Analyze;
+    let mut write = std::pin::pin!(crate::external_extract::run_external_extract(&args));
+    assert!(futures::poll!(&mut write).is_pending());
+    assert!(!db.exists());
+    drop(lock);
+    let error = write.await.unwrap_err();
+    assert!(error.to_string().contains("metadata is missing"));
+}

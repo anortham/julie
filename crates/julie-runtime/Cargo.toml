@@ -15,7 +15,7 @@ test-support = ["dep:julie-test-support"]
 julie-core = { path = "../julie-core" }
 julie-index = { path = "../julie-index" }
 julie-pipeline = { path = "../julie-pipeline" }
-julie-extractors = { git = "https://github.com/anortham/julie-extractors", tag = "v3.7.2" }
+julie-extractors = { git = "https://github.com/anortham/julie-extractors", tag = "v3.17.2" }
 
 # Test-support helpers (optional; enabled by the test-support feature or cfg(test))
 julie-test-support = { path = "../julie-test-support", optional = true }
@@ -55,5 +55,5 @@ julie-test-support = { path = "../julie-test-support" }
 julie-index = { path = "../julie-index", features = ["test-support"] }
 serial_test = { version = "3.5", features = ["file_locks"] }
 shellexpand = "3.1"
-rusqlite = { version = "0.39.0", features = ["bundled"] }
+rusqlite = { version = "0.41.0", features = ["bundled"] }
 dirs = "6"

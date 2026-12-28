@@ -97,16 +97,39 @@ pub(crate) fn reconcile_workspace_with(
     discovered.sort();
     let mut changes = Vec::with_capacity(discovered.len());
     let mut unreadable_paths = Vec::new();
+    let existing = existing_path_hashes(store)?;
+    let snapshot = store.current();
     for path in &discovered {
         match read(&root.join(path)) {
-            Ok(bytes) => changes.push(PathChange::Upsert {
-                path: path.clone(),
-                language: detect_language_for_indexing_with_content(
-                    Path::new(path),
-                    &String::from_utf8_lossy(&bytes),
-                ),
-                bytes,
-            }),
+            Ok(bytes) => {
+                let hash = blake3::hash(&bytes).to_hex().to_string();
+                let graph_is_current = snapshot.graph().file_rows(path).is_some_and(|file| {
+                    !file.symbols.is_empty()
+                        && file
+                            .symbols
+                            .iter()
+                            .all(|row| row.blob_hash.as_str() == hash)
+                        && file
+                            .identifiers
+                            .iter()
+                            .all(|row| row.blob_hash.as_str() == hash)
+                        && file
+                            .relationships
+                            .iter()
+                            .all(|row| row.blob_hash.as_str() == hash)
+                });
+                if existing.get(path) == Some(&hash) && graph_is_current {
+                    continue;
+                }
+                changes.push(PathChange::Upsert {
+                    path: path.clone(),
+                    language: detect_language_for_indexing_with_content(
+                        Path::new(path),
+                        &String::from_utf8_lossy(&bytes),
+                    ),
+                    bytes,
+                });
+            }
             Err(err) => {
                 warn!(path, error = %err, "retaining unreadable file during reconciliation");
                 unreadable_paths.push(path.clone());
@@ -115,8 +138,7 @@ pub(crate) fn reconcile_workspace_with(
     }
 
     let discovered: HashSet<_> = discovered.into_iter().collect();
-    let snapshot = store.current();
-    let mut previous: HashSet<String> = existing_path_hashes(store)?.into_keys().collect();
+    let mut previous: HashSet<String> = existing.into_keys().collect();
     previous.extend(snapshot.graph().paths().iter().cloned());
     for path in previous {
         if !discovered.contains(&path) {

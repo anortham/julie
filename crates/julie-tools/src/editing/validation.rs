@@ -64,8 +64,8 @@ pub fn should_check_balance(file_path: &str) -> bool {
 pub fn format_unified_diff(before: &str, after: &str, file_path: &str) -> String {
     use std::fmt::Write;
 
-    let before_lines: Vec<&str> = before.lines().collect();
-    let after_lines: Vec<&str> = after.lines().collect();
+    let before_lines: Vec<&str> = before.split_inclusive('\n').collect();
+    let after_lines: Vec<&str> = after.split_inclusive('\n').collect();
     let mut output = String::new();
 
     writeln!(output, "--- {}", file_path).unwrap();
@@ -196,7 +196,11 @@ pub fn format_unified_diff(before: &str, after: &str, file_path: &str) -> String
 
         for i in start..end {
             let (op, line) = ops[i];
-            writeln!(output, "{}{}", op, line).unwrap();
+            output.push(op);
+            output.push_str(line);
+            if !line.ends_with('\n') {
+                output.push_str("\n\\ No newline at end of file\n");
+            }
         }
     }
 
@@ -234,31 +238,51 @@ pub fn format_dry_run_diff(diff: &str) -> String {
     output
 }
 
-/// Compute the Longest Common Subsequence between two line sequences.
-/// Returns pairs of (index_in_a, index_in_b) for matching lines.
-fn compute_lcs<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<(usize, usize)> {
-    let n = a.len();
-    let m = b.len();
-
-    if n == 0 || m == 0 {
-        return Vec::new();
+fn ordered_line_matches(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
+    let mut positions = std::collections::HashMap::<&str, Vec<usize>>::new();
+    for (index, line) in b.iter().enumerate().rev() {
+        positions.entry(line).or_default().push(index);
     }
-
-    // O(n*m) DP table. Fine for code files (typically <1000 lines in the diff region
-    // after prefix/suffix trimming).
-    let mut dp = vec![vec![0u32; m + 1]; n + 1];
-
-    for i in 1..=n {
-        for j in 1..=m {
-            if a[i - 1] == b[j - 1] {
-                dp[i][j] = dp[i - 1][j - 1] + 1;
-            } else {
-                dp[i][j] = dp[i - 1][j].max(dp[i][j - 1]);
+    let mut next = 0;
+    let mut pairs = Vec::new();
+    for (i, line) in a.iter().enumerate() {
+        if let Some(indices) = positions.get_mut(line) {
+            while let Some(j) = indices.pop() {
+                if j >= next {
+                    pairs.push((i, j));
+                    next = j + 1;
+                    break;
+                }
             }
         }
     }
+    pairs
+}
 
-    // Backtrack to find matching pairs
+/// Use ordered matches when exact alignment would require more than 16 MiB.
+fn compute_lcs(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
+    let n = a.len();
+    let m = b.len();
+    if n == 0 || m == 0 {
+        return Vec::new();
+    }
+    let width = m + 1;
+    let cells = (n + 1).saturating_mul(width);
+    if cells > 4 * 1024 * 1024 {
+        return ordered_line_matches(a, b);
+    }
+    let mut dp = vec![0u32; cells];
+    for i in 1..=n {
+        for j in 1..=m {
+            let index = i * width + j;
+            dp[index] = if a[i - 1] == b[j - 1] {
+                dp[index - width - 1] + 1
+            } else {
+                dp[index - width].max(dp[index - 1])
+            };
+        }
+    }
+
     let mut pairs = Vec::new();
     let (mut i, mut j) = (n, m);
     while i > 0 && j > 0 {
@@ -266,7 +290,7 @@ fn compute_lcs<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<(usize, usize)> {
             pairs.push((i - 1, j - 1));
             i -= 1;
             j -= 1;
-        } else if dp[i - 1][j] > dp[i][j - 1] {
+        } else if dp[(i - 1) * width + j] > dp[i * width + j - 1] {
             i -= 1;
         } else {
             j -= 1;

@@ -392,19 +392,8 @@ async fn test_call_path_respects_max_hops() -> Result<()> {
     Ok(())
 }
 
-// Regression test for the BFS edge-filter fix. The Rust extractor emits an
-// `Implements` relationship for `impl Trait for Type`. Before the fix, BFS
-// traversed every RelationshipKind, so an Implements edge would produce a
-// 1-hop "path" from the type to the trait, answering "does Worker call Doer?"
-// with a false yes. After the fix, BFS only walks Calls / Instantiates /
-// Overrides, so Implements must not produce a reachable path.
-//
-// This test will FAIL if the `.retain()` filter inside bfs_shortest_path is
-// removed: the Implements edge would re-appear at depth 1 and found=true.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_non_call_edge_not_traversed() -> Result<()> {
-    // Worker implements Doer via `impl Doer for Worker`. The extractor emits
-    // an Implements relationship (Worker -> Doer). Worker does NOT call Doer.
     let source = "pub trait Doer {\n    fn act(&self);\n}\n\npub struct Worker;\n\nimpl Doer for Worker {\n    fn act(&self) {}\n}\n";
     let (_temp_dir, handler) = setup_indexed_workspace(source).await?;
 

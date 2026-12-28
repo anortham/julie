@@ -7,7 +7,7 @@ A cross-platform code intelligence server built in Rust, providing LSP-quality f
 ## Project status
 
 Julie remains available for users who prefer its search and navigation tools.
-The current source is v8.0.0, with a machine service, stdio shim, and native
+The current source is v8.1.0, with a machine service, stdio shim, and native
 semantic sidecar. Operational fixes and extractor updates continue here.
 
 [Miller](https://github.com/anortham/miller) and
@@ -263,7 +263,7 @@ relationships. Those typed tables power region search, `patterns`, and
 - `fast_refs` - Find all references to a symbol with structured output
 - `call_path` - Trace one shortest call-graph path between two symbols
   - Answers "how does A reach B?" in a single call
-  - Walks calls, instantiations, and overrides only, returns the hop chain with edge kinds
+  - Walks calls and instantiations only, returning the hop chain with edge kinds
   - Handles disconnected pairs with a clear "no path" result
   - Supports `from_file_path` / `to_file_path` disambiguation for shared names
   - CLI: `julie-server call-path "LoginButton::onClick" "insert_session"`
@@ -328,7 +328,7 @@ Beyond the MCP server, Julie ships a process-facing extractor for hosts written 
 # Full scan (incremental — only changed files are re-extracted)
 julie-server extract scan --root /repo --db /var/lib/code.sqlite --json
 
-# Rebuild from scratch in one transaction
+# Rebuild a caller-owned database after an engine or schema change
 julie-server extract scan --root /repo --db /var/lib/code.sqlite --force --json
 
 # Single-file updates from a watcher
@@ -344,7 +344,7 @@ julie-server extract info --db /var/lib/code.sqlite --json
 
 Key properties:
 
-- **Idempotent.** Repeated calls with unchanged inputs return `unchanged` and commit nothing.
+- **Idempotent.** An unchanged scan keeps the current revision and analysis state.
 - **Caller-owned DB.** Julie owns the schema; hosts own the file, backups, and lifecycle.
 - **Per-DB exclusive write lock** at `<db_path>.julie-extract.lock` (30s default timeout). `extract info` is read-only.
 - **Single canonical root per DB.** Pointing the same DB at a different root fails unless you use `scan --force`.
@@ -566,7 +566,7 @@ All logging, progress bars, and diagnostics are emitted strictly to `stderr`. Ex
 
 ### Date-Versioned MCP Protocol `2026-07-28`
 
-Julie is built on `rmcp` 3.0.1:
+Julie is built on `rmcp` 3.9.0:
 - Primary protocol revision: `2026-07-28`
 - Legacy protocol revision: `2025-11-25`
 - **Direct first-message tool call**: Modern clients can send `tools/call` as the first message over stdio with `_meta` (`io.modelcontextprotocol/protocolVersion`: `"2026-07-28"`). Julie automatically initializes workspace context on demand without requiring preceding `initialize` or `initialized` handshakes.

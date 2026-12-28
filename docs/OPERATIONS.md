@@ -60,7 +60,7 @@ Each workspace owns its own SQLite database and Tantivy index under
 that workspace's database path; Julie does not query multiple workspaces from a
 single SQLite connection.
 
-The pinned `julie-extractors` v3.7.2 dependency provides 39 user-facing language and manifest formats
+The pinned `julie-extractors` v3.17.2 dependency provides 39 user-facing language and manifest formats
 across 42 parser inventory labels: Rust, C, C++, Go,
 `gomod`, `gosum`, Zig, TypeScript, JavaScript, HTML, CSS, Vue, QML, Python, Java,
 C#, VB.NET, PHP, Ruby, Swift, Kotlin, Dart, Elixir, Erlang, F#, Scala, Lua, R,

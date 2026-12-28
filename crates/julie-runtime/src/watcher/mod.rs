@@ -124,12 +124,20 @@ pub struct IncrementalIndexer {
     fallback_rescan_interval_for_test: Option<std::time::Duration>,
     #[cfg(test)]
     event_sender_for_test: Option<mpsc::UnboundedSender<notify::Result<notify::Event>>>,
+    #[cfg(test)]
+    event_task_gate_for_test: Option<Arc<EventTaskGateForTest>>,
     rescan_failed_at: Arc<StdMutex<Option<std::time::Instant>>>,
 
     /// Join handles for the event detector and queue processor tasks.
     /// Stored so stop() can join them for a clean, non-aborting shutdown (Fix D).
     event_task: Option<tokio::task::JoinHandle<()>>,
     queue_task: Option<tokio::task::JoinHandle<()>>,
+}
+
+#[cfg(test)]
+struct EventTaskGateForTest {
+    entered: tokio::sync::Notify,
+    resume: Arc<tokio::sync::Semaphore>,
 }
 
 impl IncrementalIndexer {
@@ -195,6 +203,8 @@ impl IncrementalIndexer {
             fallback_rescan_interval_for_test: None,
             #[cfg(test)]
             event_sender_for_test: None,
+            #[cfg(test)]
+            event_task_gate_for_test: None,
             rescan_failed_at: Arc::new(StdMutex::new(None)),
             event_task: None,
             queue_task: None,
@@ -219,6 +229,35 @@ impl IncrementalIndexer {
     pub(crate) fn skip_native_registration_for_test(&mut self, fallback_interval: Duration) {
         self.skip_native_registration_for_test = true;
         self.fallback_rescan_interval_for_test = Some(fallback_interval);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_event_task_for_test(&mut self) -> Arc<tokio::sync::Semaphore> {
+        let gate = Arc::new(EventTaskGateForTest {
+            entered: tokio::sync::Notify::new(),
+            resume: Arc::new(tokio::sync::Semaphore::new(0)),
+        });
+        let resume = Arc::clone(&gate.resume);
+        self.event_task_gate_for_test = Some(gate);
+        resume
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn wait_for_paused_event_for_test(&self) {
+        let gate = self
+            .event_task_gate_for_test
+            .as_ref()
+            .expect("event task test gate");
+        gate.entered.notified().await;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn send_event_for_test(&self, event: notify::Event) {
+        self.event_sender_for_test
+            .as_ref()
+            .expect("event task test sender")
+            .send(Ok(event))
+            .unwrap();
     }
 
     #[cfg(test)]
@@ -335,6 +374,8 @@ impl IncrementalIndexer {
             let needs_rescan_for_events = self.needs_rescan.clone();
             let reconciliation_fallback_for_events = Arc::clone(&self.reconciliation_fallback);
             let fallback_interval_for_events = fallback_interval;
+            #[cfg(test)]
+            let event_task_gate_for_test = self.event_task_gate_for_test.clone();
 
             let event_handle = tokio::spawn(async move {
                 info!("File system event detector started");
@@ -346,8 +387,16 @@ impl IncrementalIndexer {
                     let needs_rescan_for_events = needs_rescan_for_events.clone();
                     let reconciliation_fallback_for_events =
                         Arc::clone(&reconciliation_fallback_for_events);
+                    #[cfg(test)]
+                    let event_task_gate_for_test = event_task_gate_for_test.clone();
 
                     let _ = run_guarded_task_step("event-detector", async move {
+                        #[cfg(test)]
+                        if let Some(gate) = event_task_gate_for_test {
+                            gate.entered.notify_one();
+                            gate.resume.acquire().await.unwrap().forget();
+                        }
+
                         match event_result {
                             Ok(event) => {
                                 debug!("File system event detected: {:?}", event);
@@ -467,9 +516,6 @@ impl IncrementalIndexer {
     ///   - Queue task: checks cancel_flag at the top of each tick; exits within 1s.
     /// Neither task is interrupted mid-event.
     pub async fn stop(&mut self) -> Result<()> {
-        // Signal all tasks to stop after their current work item.
-        self.cancel_flag.store(true, Ordering::Release);
-
         // Drop the watcher first — this closes the notify channel sender (tx),
         // causing the event task's rx.recv().await to return None and exit cleanly.
         if let Some(watcher) = self.watcher.take() {
@@ -482,6 +528,8 @@ impl IncrementalIndexer {
         if let Some(handle) = self.event_task.take() {
             let _ = handle.await;
         }
+
+        self.cancel_flag.store(true, Ordering::Release);
         // Join queue task (checks cancel_flag at each tick; exits within ~1s).
         if let Some(handle) = self.queue_task.take() {
             let _ = handle.await;

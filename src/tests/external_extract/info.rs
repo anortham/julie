@@ -153,7 +153,105 @@ fn extract_contract_version_and_schema_are_at_phase3b_coordinated_values() {
 }
 
 #[test]
-fn facts_schema_version_is_one() {
-    assert_eq!(FACTS_SCHEMA_VERSION, 1);
+fn facts_schema_version_is_two() {
+    assert_eq!(FACTS_SCHEMA_VERSION, 2);
     let _ = Connection::open_in_memory();
+}
+
+#[test]
+fn extract_info_never_initializes_an_empty_database() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("empty.sqlite");
+    std::fs::write(&path, []).unwrap();
+    let info = read_external_extract_info(&path).unwrap();
+    assert_eq!(info.schema_state, ExternalInfoSchemaState::Missing);
+    assert_eq!(std::fs::metadata(path).unwrap().len(), 0);
+}
+
+#[test]
+fn extract_info_tracks_active_facts_and_revisions_independently_of_analysis() {
+    use julie_facts::PathChange;
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("external.sqlite");
+    let mut store = open_facts_store(&path, false).unwrap();
+    ensure_external_extract_metadata(&store, dir.path(), None).unwrap();
+    struct PythonExtractor;
+    impl julie_facts::Extractor for PythonExtractor {
+        fn extract(
+            &self,
+            path: &str,
+            content: &str,
+            _: &str,
+        ) -> julie_extractors::ExtractionResults {
+            julie_extractors::extract_canonical(path, content, std::path::Path::new(".")).unwrap()
+        }
+    }
+    let extractor = PythonExtractor;
+    let apply = |store: &mut julie_facts::FactsStore, changes: &[PathChange]| {
+        crate::external_extract::operations::apply_external_changes(store, &extractor, changes)
+            .unwrap();
+    };
+    apply(
+        &mut store,
+        &[PathChange::Upsert {
+            path: "example.py".into(),
+            bytes: b"def greet():\n    print('hello')\n".to_vec(),
+            language: "python".into(),
+        }],
+    );
+    let first = read_external_extract_info(&path).unwrap();
+    assert!(first.counts.identifiers > 0);
+    assert_eq!(first.latest_revision, Some(1));
+    mark_external_extract_analysis_current(&store, Some(1)).unwrap();
+    store
+        .conn()
+        .execute("UPDATE meta SET value = '1' WHERE key = 'updated_at'", [])
+        .unwrap();
+    let deletion = PathChange::Remove {
+        path: "example.py".into(),
+    };
+    apply(&mut store, std::slice::from_ref(&deletion));
+    apply(&mut store, &[deletion]);
+    let info = read_external_extract_info(&path).unwrap();
+    assert_eq!(info.latest_revision, Some(2));
+    assert!(info.metadata.as_ref().unwrap().updated_at > 1);
+    assert_eq!(info.metadata.as_ref().unwrap().analysis_state, "stale");
+    assert_eq!(info.metadata.unwrap().analyzed_revision, Some(1));
+    assert_eq!(info.counts.identifiers, 0);
+    assert_eq!(info.counts.relationships, 0);
+    assert_eq!(info.counts.literals, 0);
+}
+
+#[test]
+fn repeated_metadata_checks_do_not_write_to_the_database() {
+    let dir = TempDir::new().unwrap();
+    let store = open_facts_store(&dir.path().join("facts.sqlite"), false).unwrap();
+    ensure_external_extract_metadata(&store, dir.path(), None).unwrap();
+    let before = store.conn().total_changes();
+    ensure_external_extract_metadata(&store, dir.path(), None).unwrap();
+    assert_eq!(store.conn().total_changes(), before);
+}
+
+#[test]
+fn incompatible_engine_recommends_a_rebuild_and_preserves_the_database() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("external.sqlite");
+    let store = open_facts_store(&path, false).unwrap();
+    store
+        .conn()
+        .execute(
+            "UPDATE meta SET value = 'previous' WHERE key = 'engine_version'",
+            [],
+        )
+        .unwrap();
+    drop(store);
+    let before = std::fs::read(&path).unwrap();
+    let error = open_facts_store(&path, false).err().unwrap().to_string();
+    assert!(error.contains("scan --force"), "{error}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(
+        read_external_extract_info(&path).unwrap().schema_state,
+        ExternalInfoSchemaState::Current
+    );
 }

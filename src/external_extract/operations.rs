@@ -1,24 +1,62 @@
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use julie_core::file_policy::detect_language_for_indexing;
 use julie_facts::{FactsStore, FactsWriter, PathChange};
+use rusqlite::{
+    Connection,
+    backup::{Backup, StepResult},
+};
 
 use crate::external_extract::extract_write::{
-    RootExtractor, extract_normalization, filter_scan_delta, path_blob_hash, reject_empty_replace,
-    upsert_change,
+    RootExtractor, extract_normalization, filter_scan_delta, path_blob_hash, upsert_change,
 };
 use crate::external_extract::metadata::EXTRACT_HASH_ALGORITHM;
 use crate::external_extract::{
     EXTRACT_CONTRACT_VERSION, ExternalExtractArgs, ExternalExtractCommand, ExternalExtractReport,
     ExternalExtractStatus, ExternalInfoSchemaState, ensure_external_extract_metadata,
     ensure_external_extract_metadata_with_root_policy, load_external_extract_metadata,
-    mark_external_extract_analysis_current, normalize_deleted_external_file,
-    normalize_existing_external_file, normalize_external_root, open_facts_store,
+    normalize_deleted_external_file, normalize_existing_external_file, normalize_external_root,
+    open_facts_store,
 };
 use crate::indexing_core::discovery::{discover_external_files, is_external_file_indexable};
+use julie_facts::version::FACTS_SCHEMA_VERSION;
+use uuid::Uuid;
+
+async fn acquire_extract_lock(db: &Path) -> Result<std::fs::File> {
+    let mut lock_path = db.as_os_str().to_owned();
+    lock_path.push(".julie-extract.lock");
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .with_context(|| format!("cannot open extract lock for {}", db.display()))?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(anyhow!(
+                        "timed out waiting for extract lock on {}",
+                        db.display()
+                    ));
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+    }
+}
 
 pub async fn run_external_extract(args: &ExternalExtractArgs) -> Result<ExternalExtractReport> {
+    let _lock = match args.command {
+        ExternalExtractCommand::Info => None,
+        _ => Some(acquire_extract_lock(&args.db).await?),
+    };
     match args.command {
         ExternalExtractCommand::Scan { .. } => run_external_scan(args).await,
         ExternalExtractCommand::Update { .. } => run_external_update(args).await,
@@ -26,6 +64,29 @@ pub async fn run_external_extract(args: &ExternalExtractArgs) -> Result<External
         ExternalExtractCommand::Analyze => run_external_analyze(args).await,
         ExternalExtractCommand::Info => run_external_info(args),
     }
+}
+
+pub(crate) fn apply_external_changes(
+    store: &mut FactsStore,
+    extractor: &dyn julie_facts::Extractor,
+    changes: &[PathChange],
+) -> Result<julie_facts::Applied> {
+    FactsWriter::new(store, extractor, extract_normalization()).apply_with(
+        changes,
+        |tx, applied| {
+            if !applied.paths_now.is_empty() || applied.removed_paths > 0 {
+                tx.execute(
+                    "UPDATE meta SET value = CASE key
+                     WHEN 'revision' THEN CAST(value AS INTEGER) + 1
+                     WHEN 'analysis_state' THEN 'stale'
+                     WHEN 'updated_at' THEN unixepoch() END
+                 WHERE key IN ('revision', 'analysis_state', 'updated_at')",
+                    [],
+                )?;
+            }
+            Ok(())
+        },
+    )
 }
 
 pub async fn run_external_scan(args: &ExternalExtractArgs) -> Result<ExternalExtractReport> {
@@ -40,24 +101,45 @@ pub async fn run_external_scan(args: &ExternalExtractArgs) -> Result<ExternalExt
     let root = normalize_external_root(root_arg)?;
     let discovered_files = discover_external_files(&root, &args.ignore_files)?;
     let files_scanned = discovered_files.len() as u64;
-
     if force && args.db.exists() {
-        std::fs::remove_file(&args.db)
-            .with_context(|| format!("failed to replace {}", args.db.display()))?;
+        let existing = FactsStore::open_read_only(&args.db)?;
+        if let Some((found_schema, found_engine)) =
+            julie_facts::schema::read_versions(existing.conn())?
+        {
+            if found_schema == 0 || !found_engine.starts_with("extractors=") {
+                return Err(anyhow!(
+                    "database {} does not contain a recognized Julie extraction store",
+                    args.db.display()
+                ));
+            }
+            if found_schema > FACTS_SCHEMA_VERSION {
+                return Err(anyhow!(
+                    "facts.sqlite schema {found_schema} is newer than this Julie build ({FACTS_SCHEMA_VERSION})"
+                ));
+            }
+            if args.strict_schema
+                && (found_schema != FACTS_SCHEMA_VERSION
+                    || found_engine != julie_facts::version::SEMANTIC_INDEX_ENGINE_VERSION)
+            {
+                return Err(anyhow!(
+                    "facts.sqlite version does not match this Julie build and strict schema mode is enabled"
+                ));
+            }
+        }
     }
+    let staged = force.then(|| StagedDatabase::new(&args.db)).transpose()?;
+    let db_path = staged
+        .as_ref()
+        .map_or(args.db.as_path(), StagedDatabase::path);
 
-    let mut store = open_facts_store(&args.db, args.strict_schema)?;
-    let metadata = if force {
-        None
-    } else {
-        Some(ensure_external_extract_metadata_with_root_policy(
-            &store,
-            &root,
-            args.workspace_id.as_deref(),
-            false,
-        )?)
-    };
-
+    let mut store = open_facts_store(db_path, args.strict_schema)?;
+    let metadata = ensure_external_extract_metadata_with_root_policy(
+        &store,
+        &root,
+        args.workspace_id.as_deref(),
+        force,
+    )?;
+    let workspace_id = metadata.workspace_id;
     let (files_to_extract, orphaned_files) = if force {
         (discovered_files, Vec::new())
     } else {
@@ -65,7 +147,6 @@ pub async fn run_external_scan(args: &ExternalExtractArgs) -> Result<ExternalExt
     };
 
     let extractor = RootExtractor { root: root.clone() };
-    let mut writer = FactsWriter::new(&mut store, &extractor, extract_normalization());
     let mut changes = Vec::new();
     for file_path in &files_to_extract {
         changes.push(upsert_change(&root, file_path)?);
@@ -73,32 +154,17 @@ pub async fn run_external_scan(args: &ExternalExtractArgs) -> Result<ExternalExt
     for path in &orphaned_files {
         changes.push(PathChange::Remove { path: path.clone() });
     }
-    let applied = writer.apply(&changes)?;
-    drop(writer);
-
-    let workspace_id = match metadata {
-        Some(metadata) => metadata.workspace_id,
-        None => {
-            let metadata = ensure_external_extract_metadata_with_root_policy(
-                &store,
-                &root,
-                args.workspace_id.as_deref(),
-                true,
-            )?;
-            metadata.workspace_id
-        }
-    };
+    let applied = apply_external_changes(&mut store, &extractor, &changes)?;
+    let changed = applied.new_blobs > 0 || applied.reused_blobs > 0 || applied.removed_paths > 0;
     if args.analyze {
-        maybe_run_analysis(&store, true)?;
-    } else {
-        crate::external_extract::mark_external_extract_analysis_stale(&store)?;
+        super::analysis::analyze(&store)?;
     }
 
-    Ok(success_report(
+    let report = success_report(
         args,
         if force {
             ExternalExtractStatus::Rebuilt
-        } else if applied.new_blobs > 0 || applied.removed_paths > 0 || applied.reused_blobs > 0 {
+        } else if changed {
             ExternalExtractStatus::Scanned
         } else {
             ExternalExtractStatus::Unchanged
@@ -110,10 +176,101 @@ pub async fn run_external_scan(args: &ExternalExtractArgs) -> Result<ExternalExt
             files_scanned,
             files_updated: applied.paths_now.len() as u64,
             files_deleted: applied.removed_paths as u64,
-            symbols_extracted: store.reader().symbol_count().unwrap_or(0),
+            symbols_extracted: applied.symbols_extracted,
         },
         &store,
-    )?)
+    )?;
+    drop(store);
+    if let Some(staged) = staged {
+        publish_staged_database(staged.path(), &args.db)?;
+    }
+    Ok(report)
+}
+
+struct StagedDatabase {
+    path: PathBuf,
+}
+
+impl StagedDatabase {
+    fn new(destination: &Path) -> Result<Self> {
+        let name = destination
+            .file_name()
+            .context("database path must include a file name")?
+            .to_string_lossy();
+        Ok(Self {
+            path: destination.with_file_name(format!(".{name}.rebuild-{}.sqlite", Uuid::new_v4())),
+        })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for StagedDatabase {
+    fn drop(&mut self) {
+        for path in [
+            self.path.clone(),
+            PathBuf::from(format!("{}-wal", self.path.display())),
+            PathBuf::from(format!("{}-shm", self.path.display())),
+        ] {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn publish_staged_database(staged: &Path, destination: &Path) -> Result<()> {
+    publish_staged_database_with_timeout(staged, destination, Duration::from_secs(30))
+}
+
+pub(crate) fn publish_staged_database_with_timeout(
+    staged: &Path,
+    destination: &Path,
+    timeout: Duration,
+) -> Result<()> {
+    let source = Connection::open(staged)
+        .with_context(|| format!("failed to open staged database {}", staged.display()))?;
+    let mut target = Connection::open(destination).with_context(|| {
+        format!(
+            "failed to open destination database {}",
+            destination.display()
+        )
+    })?;
+    source.busy_timeout(timeout)?;
+    target.busy_timeout(timeout)?;
+    let backup = Backup::new(&source, &mut target).with_context(|| {
+        format!(
+            "failed to start database replacement for {}",
+            destination.display()
+        )
+    })?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match backup.step(128).with_context(|| {
+            format!(
+                "failed to publish rebuilt database to {}",
+                destination.display()
+            )
+        })? {
+            StepResult::Done => return Ok(()),
+            StepResult::More => {}
+            StepResult::Busy | StepResult::Locked if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            StepResult::Busy | StepResult::Locked => {
+                return Err(anyhow!(
+                    "timed out replacing database {} while another connection held a SQLite lock",
+                    destination.display()
+                ));
+            }
+            unexpected => {
+                return Err(anyhow!(
+                    "unexpected SQLite backup state {unexpected:?} while replacing {}",
+                    destination.display()
+                ));
+            }
+        }
+    }
 }
 
 pub async fn run_external_update(args: &ExternalExtractArgs) -> Result<ExternalExtractReport> {
@@ -139,16 +296,15 @@ pub async fn run_external_update(args: &ExternalExtractArgs) -> Result<ExternalE
     let extractor = RootExtractor { root: root.clone() };
 
     if !is_external_file_indexable(&root, &normalized.absolute, &args.ignore_files)? {
-        let applied =
-            FactsWriter::new(&mut store, &extractor, extract_normalization()).apply(&[
-                PathChange::Remove {
-                    path: normalized.relative.clone(),
-                },
-            ])?;
+        let applied = apply_external_changes(
+            &mut store,
+            &extractor,
+            &[PathChange::Remove {
+                path: normalized.relative.clone(),
+            }],
+        )?;
         if args.analyze {
-            maybe_run_analysis(&store, true)?;
-        } else {
-            crate::external_extract::mark_external_extract_analysis_stale(&store)?;
+            super::analysis::analyze(&store)?;
         }
         return Ok(success_report(
             args,
@@ -170,6 +326,9 @@ pub async fn run_external_update(args: &ExternalExtractArgs) -> Result<ExternalE
         .with_context(|| format!("failed to read {}", normalized.absolute.display()))?;
     let current_hash = blake3::hash(&bytes).to_hex().to_string();
     if path_blob_hash(&store, &normalized.relative)? == Some(current_hash) {
+        if args.analyze {
+            super::analysis::analyze(&store)?;
+        }
         return Ok(success_report(
             args,
             ExternalExtractStatus::Unchanged,
@@ -187,18 +346,17 @@ pub async fn run_external_update(args: &ExternalExtractArgs) -> Result<ExternalE
     }
 
     let language = detect_language_for_indexing(&normalized.absolute);
-    reject_empty_replace(&store, &extractor, &normalized.relative, &bytes, &language)?;
-    let applied = FactsWriter::new(&mut store, &extractor, extract_normalization()).apply(&[
-        PathChange::Upsert {
+    let applied = apply_external_changes(
+        &mut store,
+        &extractor,
+        &[PathChange::Upsert {
             path: normalized.relative,
             bytes,
             language,
-        },
-    ])?;
+        }],
+    )?;
     if args.analyze {
-        maybe_run_analysis(&store, true)?;
-    } else {
-        crate::external_extract::mark_external_extract_analysis_stale(&store)?;
+        super::analysis::analyze(&store)?;
     }
     Ok(success_report(
         args,
@@ -210,7 +368,7 @@ pub async fn run_external_update(args: &ExternalExtractArgs) -> Result<ExternalE
             files_scanned: 1,
             files_updated: applied.paths_now.len() as u64,
             files_deleted: 0,
-            symbols_extracted: store.reader().symbol_count().unwrap_or(0),
+            symbols_extracted: applied.symbols_extracted,
         },
         &store,
     )?)
@@ -232,15 +390,15 @@ pub async fn run_external_delete(args: &ExternalExtractArgs) -> Result<ExternalE
     let workspace_id = metadata.workspace_id.clone();
     let extractor = RootExtractor { root: root.clone() };
     let existed = path_blob_hash(&store, &normalized.relative)?.is_some();
-    let applied = FactsWriter::new(&mut store, &extractor, extract_normalization()).apply(&[
-        PathChange::Remove {
+    let applied = apply_external_changes(
+        &mut store,
+        &extractor,
+        &[PathChange::Remove {
             path: normalized.relative,
-        },
-    ])?;
+        }],
+    )?;
     if args.analyze {
-        maybe_run_analysis(&store, true)?;
-    } else {
-        crate::external_extract::mark_external_extract_analysis_stale(&store)?;
+        super::analysis::analyze(&store)?;
     }
     Ok(success_report(
         args,
@@ -269,7 +427,7 @@ pub async fn run_external_analyze(args: &ExternalExtractArgs) -> Result<External
     let store = open_facts_store(&args.db, args.strict_schema)?;
     let metadata = load_external_extract_metadata(&store)?
         .context("external extract metadata is missing; run extract scan first")?;
-    mark_external_extract_analysis_current(&store, Some(store.reader().symbol_count()? as i64))?;
+    super::analysis::analyze(&store)?;
     Ok(success_report(
         args,
         ExternalExtractStatus::Analyzed,
@@ -342,13 +500,6 @@ pub fn run_external_info(args: &ExternalExtractArgs) -> Result<ExternalExtractRe
     })
 }
 
-fn maybe_run_analysis(store: &FactsStore, analyze: bool) -> Result<()> {
-    if analyze {
-        mark_external_extract_analysis_current(store, Some(store.reader().symbol_count()? as i64))?;
-    }
-    Ok(())
-}
-
 struct ReportCounts {
     files_scanned: u64,
     files_updated: u64,
@@ -365,7 +516,7 @@ fn success_report(
     counts: ReportCounts,
     store: &FactsStore,
 ) -> Result<ExternalExtractReport> {
-    let info = crate::external_extract::read_external_extract_info(&args.db).ok();
+    let info = super::info::read_ready_info(&args.db, store)?;
     Ok(ExternalExtractReport {
         status,
         operation: operation.to_string(),
@@ -373,48 +524,31 @@ fn success_report(
         db: args.db.clone(),
         root,
         julie_version: Some(env!("CARGO_PKG_VERSION").to_string()),
-        schema_version: info.as_ref().and_then(|info| info.schema_version),
+        schema_version: info.schema_version,
         schema_state: Some(ExternalInfoSchemaState::Current),
         extract_contract_version: Some(EXTRACT_CONTRACT_VERSION),
         hash_algorithm: Some(EXTRACT_HASH_ALGORITHM.to_string()),
-        revision: info.as_ref().and_then(|info| info.latest_revision),
+        revision: info.latest_revision,
         analyzed_revision: info
+            .metadata
             .as_ref()
-            .and_then(|info| info.metadata.as_ref())
             .and_then(|metadata| metadata.analyzed_revision),
         analysis_state: info
+            .metadata
             .as_ref()
-            .and_then(|info| info.metadata.as_ref())
             .map(|metadata| metadata.analysis_state.clone()),
-        missing_metadata_keys: info
-            .as_ref()
-            .map(|info| info.missing_metadata_keys.clone())
-            .unwrap_or_default(),
+        missing_metadata_keys: info.missing_metadata_keys,
         files_scanned: counts.files_scanned,
         files_updated: counts.files_updated,
         files_deleted: counts.files_deleted,
         symbols_extracted: counts.symbols_extracted,
-        files_total: store
-            .reader()
-            .paths()
-            .map(|paths| paths.len() as u64)
-            .unwrap_or(0),
-        symbols_total: store.reader().symbol_count().unwrap_or(0),
-        relationships_total: count_table(store, "relationships"),
-        identifiers_total: count_table(store, "identifiers"),
-        types_total: count_table(store, "types"),
-        type_arguments_total: count_table(store, "type_arguments"),
-        literals_total: count_table(store, "literals"),
+        files_total: info.counts.files,
+        symbols_total: info.counts.symbols,
+        relationships_total: info.counts.relationships,
+        identifiers_total: info.counts.identifiers,
+        types_total: info.counts.types,
+        type_arguments_total: info.counts.type_arguments,
+        literals_total: info.counts.literals,
         errors: Vec::new(),
     })
-}
-
-fn count_table(store: &FactsStore, table: &str) -> u64 {
-    store
-        .conn()
-        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-            row.get::<_, i64>(0)
-        })
-        .unwrap_or(0)
-        .max(0) as u64
 }

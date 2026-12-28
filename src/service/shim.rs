@@ -29,10 +29,23 @@ impl ClientStamp {
                 }
             }
             Some("tools/call") => {
-                message["params"]["_meta"]["julie"] = serde_json::json!({
-                    "client": self.client.clone().unwrap_or_default(),
-                    "session": self.session,
-                });
+                if let Some(params) = message
+                    .get_mut("params")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    let meta = params
+                        .entry("_meta")
+                        .or_insert_with(|| serde_json::json!({}));
+                    if let Some(meta) = meta.as_object_mut() {
+                        meta.insert(
+                            "julie".into(),
+                            serde_json::json!({
+                                "client": self.client.clone().unwrap_or_default(),
+                                "session": self.session,
+                            }),
+                        );
+                    }
+                }
             }
             _ => {}
         }

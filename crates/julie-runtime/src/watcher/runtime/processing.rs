@@ -11,24 +11,16 @@ impl QueueRuntime {
                 "Queue processor shutting down, draining {} remaining events",
                 remaining
             );
-            // Acquire the mutation gate for the dispatch loop, then drop it before
-            // calling retry_dirty_tantivy (which acquires its own permit).
-            // Holding both simultaneously would deadlock on the same workspace_id.
             {
-                let Some(guard) = self.acquire_gate_or_mark_rescan("shutdown drain").await else {
+                let Some(guard) = self.mutation_gate_registry.try_acquire(&self.workspace_id)
+                else {
+                    self.mark_rescan_pending_due_to_cancelled_gate("shutdown drain");
                     return;
                 };
                 let mut drained_any = false;
-                let mut affected_paths = HashSet::new();
                 let mut store_changes = Vec::new();
                 while let Some(event) = self.index_queue.lock().await.pop_front() {
-                    affected_paths.extend(self.projection_paths_for_event(&event));
                     store_changes.extend(self.store_changes_for_event(&event));
-                    let provider_snapshot = self
-                        .embedding_provider
-                        .read()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .clone();
                     crate::watcher::dispatch_file_event(event, &self.workspace_root);
                     drained_any = true;
                 }

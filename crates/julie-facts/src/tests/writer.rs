@@ -96,6 +96,25 @@ fn ordinals_map_ids_within_the_blob() {
     let identifiers = reader.identifiers_for_paths(&["a.ts"]).unwrap();
     assert_eq!(identifiers[0].containing_ordinal, Some(1));
     assert_eq!(identifiers[0].receiver_type.as_deref(), Some("Outer"));
+    assert_eq!(
+        reader.identifier_metadata_for_paths(&["a.ts"]).unwrap(),
+        vec![crate::rows::IdentifierMetadataRow {
+            path: "a.ts".to_string(),
+            blob_hash: hash.clone(),
+            ordinal: 0,
+            metadata: HashMap::from([
+                ("arg_count".to_string(), serde_json::json!(2)),
+                (
+                    "arg_types".to_string(),
+                    serde_json::json!(["String", "usize"]),
+                ),
+                (
+                    "import_source".to_string(),
+                    serde_json::json!("example::callee"),
+                ),
+            ]),
+        }]
+    );
 
     let relationships = reader.relationships_for_paths(&["a.ts"]).unwrap();
     assert_eq!(relationships.len(), 2);
