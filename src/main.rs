@@ -135,7 +135,9 @@ async fn stop_service(
     client.post_shutdown().await?.error_for_status()?;
 
     for _ in 0..300 {
-        if julie::service::discovery::read_record(paths)?.as_ref() != Some(record) {
+        if julie::service::discovery::read_record(paths)?.as_ref() != Some(record)
+            || !julie::service::discovery::pid_alive(record.pid)
+        {
             return Ok(());
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;

@@ -53,6 +53,9 @@ During incremental scans and updates, if a parser-backed file previously had sym
 symbols or hits a parser failure, Julie preserves the existing rows and exits
 non-zero. This prevents a transient parser/read failure from erasing known-good
 data. A later successful extraction that returns symbols can replace the file.
+An incremental scan is one transaction, so this also blocks updates to the other
+files in that scan. Use `scan --force`, or `delete` for that path, when the file
+is intentionally empty.
 
 ## File Selection
 
@@ -184,7 +187,7 @@ info` opens the DB read-only and does not take the exclusive write lock.
 Julie owns the schema inside the caller-owned SQLite file. Consumers should
 check `schema_version` and `extract_contract_version` from `extract info`.
 Schema 2 preserves extractor identifier metadata, including call arguments and
-import sources when present. The external report contract remains at version 3.
+variable access when present. The external report contract remains at version 3.
 Existing caller-owned databases require an explicit rebuild if the schema or
 extraction engine changes. Back up the database, then run
 `julie-server extract scan --root /repo --db /var/lib/code.sqlite --force --json`.

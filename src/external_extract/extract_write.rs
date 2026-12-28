@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use julie_core::file_policy::{
     ExtractionMode, detect_language_for_indexing, determine_extraction_mode,
 };
-use julie_extractors::ExtractionResults;
+use julie_extractors::{ExtractionResults, detect_language_for_path};
 use julie_facts::rows::{Normalization, TestRoleConfig};
 use julie_facts::{Extractor, FactsStore, PathChange};
 
@@ -24,6 +24,11 @@ impl Extractor for RootExtractor {
     fn try_extract(&self, path: &str, content: &str, language: &str) -> Result<ExtractionResults> {
         match determine_extraction_mode(language, content) {
             ExtractionMode::TextOnly => Ok(ExtractionResults::empty()),
+            ExtractionMode::ParserBacked
+                if detect_language_for_path(Path::new(path), content).is_none() =>
+            {
+                Ok(ExtractionResults::empty())
+            }
             ExtractionMode::ParserBacked => {
                 julie_extractors::extract_canonical(path, content, &self.root)
                     .with_context(|| format!("extraction failed for '{path}' ({language})"))

@@ -61,7 +61,7 @@ three enrichment domains already present in the upstream contract:
 
 ## `julie-extractors v3.7.2`
 
-Julie moved from `v3.5.0` to, [tag `v3.7.2`](https://github.com/anortham/julie-extractors/releases/tag/v3.7.2), resolved at commit `4dda41777a2c70980176b592c0eb1bca9b54ea4b`.
+Julie moved from `v3.5.0` to [tag `v3.7.2`](https://github.com/anortham/julie-extractors/releases/tag/v3.7.2), resolved at commit `4dda41777a2c70980176b592c0eb1bca9b54ea4b`.
 
 - Releases 3.6.0 through 3.7.1 add inferred type facts, receiver and reference
   corrections, framework facts, regex branch-reset captures, and Python

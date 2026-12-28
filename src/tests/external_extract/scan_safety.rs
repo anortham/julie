@@ -243,3 +243,20 @@ async fn incremental_scan_preserves_symbols_after_an_empty_extraction() {
     assert_eq!(info.counts.symbols, original.symbols_total);
     assert!(info.counts.symbols > 0);
 }
+
+#[tokio::test]
+async fn scan_indexes_other_files_beside_a_shell_file_the_extractor_cannot_detect() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("bashrc"), "alias ll='ls -l'\n").unwrap();
+    fs::write(root.join("example.py"), "def keep_me():\n    return 1\n").unwrap();
+
+    for force in [false, true] {
+        let db = dir.path().join(format!("external-{force}.sqlite"));
+        run_external_scan(&scan_args(db.clone(), root.clone(), force))
+            .await
+            .unwrap();
+        assert_eq!(symbol_names(&db), ["keep_me"]);
+    }
+}

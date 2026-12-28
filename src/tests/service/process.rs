@@ -265,3 +265,44 @@ fn service_stop_reports_a_rejected_shutdown_request() {
     assert!(!String::from_utf8_lossy(&rejected.stdout).contains("stopped"));
     assert!(!String::from_utf8_lossy(&rejected.stderr).trim().is_empty());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn service_stop_succeeds_when_the_service_dies_without_removing_its_record() {
+    use std::io::{Read, Write};
+
+    let home = home();
+    let mut service = Command::new("sleep").arg("60").spawn().unwrap();
+    let pid = service.id();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let record = serde_json::json!({
+        "port": listener.local_addr().unwrap().port(),
+        "token": "token",
+        "pid": pid,
+        "version": "0.0.0",
+        "started_at": "2026-01-01T00:00:00Z",
+    });
+    std::fs::write(service_json(&home), record.to_string()).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 4096]).unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            .unwrap();
+        service.kill().unwrap();
+        service.wait().unwrap();
+    });
+
+    let stopped = Command::new(bin())
+        .env("JULIE_HOME", home.path())
+        .args(["service", "stop"])
+        .output()
+        .unwrap();
+    server.join().unwrap();
+
+    assert!(
+        stopped.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+}
