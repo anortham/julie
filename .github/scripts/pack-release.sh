@@ -68,7 +68,7 @@ if [ "$ACTUAL" != "$SHA256" ]; then
 fi
 
 case "$ASSET" in
-  *.zip) unzip -q "$WORK/$ASSET" -d "$STAGE" ;;
+  *.zip) python3 -m zipfile -e "$WORK/$ASSET" "$STAGE" ;;
   *) tar xzf "$WORK/$ASSET" -C "$STAGE" ;;
 esac
 if [ "$TARGET" = "x86_64-pc-windows-msvc" ]; then
@@ -108,7 +108,7 @@ PY
 if [ "$TARGET" = "x86_64-pc-windows-msvc" ]; then
   ARCHIVE="$OUT_DIR/julie-v${VERSION}-${TARGET}.zip"
   rm -f "$ARCHIVE"
-  (cd "$STAGE" && 7z a "$ARCHIVE" ./* >/dev/null)
+  (cd "$STAGE" && python3 -m zipfile -c "$ARCHIVE" *)
 else
   ARCHIVE="$OUT_DIR/julie-v${VERSION}-${TARGET}.tar.gz"
   (cd "$STAGE" && tar -czf "$ARCHIVE" -- *)
