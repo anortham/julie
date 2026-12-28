@@ -93,7 +93,7 @@ Successful JSON reports use this shape:
   "workspace_id": "external:...",
   "db_path": "/var/lib/code.sqlite",
   "root": "/repo",
-  "julie_version": "8.0.1",
+  "julie_version": "8.1.0",
   "schema_version": 2,
   "schema_state": "current",
   "extract_contract_version": 3,

@@ -1,6 +1,6 @@
 # Tree-Sitter Upgrade Ledger
 
-Updated: 2026-12-20
+Updated: 2026-12-27
 
 Julie treats parser output as a data contract. A tree-sitter dependency upgrade is accepted only when every registry language still passes the production-path golden gate and the real-world parser contract.
 
@@ -93,6 +93,24 @@ The downstream real-world contract checks both binding references and the enclos
 method alongside the clean-parse checks. F# moves to 0.3.13. The extractor tag
 now supplies vendored Erlang, PowerShell, T-SQL and VB.NET parsers.
 
+## `julie-extractors v3.17.2`
+
+Julie upgraded from v3.13.0 to [v3.17.2](https://github.com/anortham/julie-extractors/releases/tag/v3.17.2)
+at `51c7e74a61dafe05263379e2a420522732ebc293`. The shared Tree-sitter runtime remains at 0.26.11.
+The extraction contract gains five markers for SQL administration syntax, SQL
+script syntax, ECMAScript dispatch, TypeScript CommonJS bindings, and Python
+allocation returns. Existing indexes rebuild on first open.
+
+- The vendored SQL grammar moves to `0.4.2-julie.6`. T-SQL, PL/pgSQL, MySQL and
+  SQLite scripts without semicolons parse as statements.
+- C# and QML return from git pins to crates.io `0.25.0` and `0.3.1`.
+- Razor moves to `446857a23ffe6593d57a544827f4c9e36a19a16c`. It parses markup in C#
+  switches, Razor case patterns and conditional templates.
+- The SQLite schema 9 change in v3.14.0 applies to the standalone extractor
+  artifact. Julie keeps its own facts schema 2.
+
+See the [upstream extraction-output ledger](https://github.com/anortham/julie-extractors/blob/v3.17.2/docs/contracts/extraction-output-changes.md).
+
 ## Parser Inventory
 
 | Parser | Previous locked | Current locked | Latest checked | Decision | Evidence |
@@ -100,7 +118,7 @@ now supplies vendored Erlang, PowerShell, T-SQL and VB.NET parsers.
 | `tree-sitter-bash` | `0.23.3` | `0.25.1` | `0.25.1` | upgraded | Golden gate passes after upgrade. |
 | `tree-sitter-c` | `0.24.2` | `0.24.2` | `0.24.2` | current | No newer crates.io release. |
 | `tree-sitter-cpp` | `0.23.4` | `0.23.4` | `0.23.4` | current | No newer crates.io release. |
-| `tree-sitter-c-sharp` | crates.io `0.23.5` | git `388c0e74f41a3f074f4bbc0f62aaf4e6ca48fffe` (`0.23.5`) | owned fork | upgraded and pinned | Retained from `julie-extractors v3.7.2`. |
+| `tree-sitter-c-sharp` | crates.io `0.23.5` | `0.25.0` | `0.25.0` | upgraded | Returned to crates.io in `julie-extractors v3.15.0`. |
 | `tree-sitter-css` | `0.23.2` | `0.25.0` | `0.25.0` | upgraded | Golden gate passes after upgrade. |
 | `tree-sitter-dart` | `harper-tree-sitter-dart 0.0.5` | `0.2.0` | `0.2.0` | replaced and upgraded | Harper crate blocked core `0.26.8`; replacement passes golden gate. |
 | `tree-sitter-elixir` | `0.3.5` | `0.3.5` | `0.3.5` | current | No newer crates.io release. |
@@ -122,15 +140,15 @@ now supplies vendored Erlang, PowerShell, T-SQL and VB.NET parsers.
 | `tree-sitter-ruby` | `0.23.1` | `0.23.1` | `0.23.1` | current | No newer crates.io release. |
 | `tree-sitter-rust` | `0.24.2` | `0.24.2` | `0.24.2` | current | No newer crates.io release. |
 | `tree-sitter-scala` | `0.25.1` | `0.26.0` | `0.26.0` | upgraded | Golden gate passes after upgrade. |
-| `tree-sitter-sequel-tsql` | `0.4.2` | vendored `0.4.2-julie.1` | upstream fork | pinned | Supplied by the extractor tag. |
+| `tree-sitter-sequel-tsql` | `0.4.2` | vendored `0.4.2-julie.6` | upstream fork | pinned | Supplied by the extractor tag. |
 | `tree-sitter-swift` | `0.7.2` | `0.7.3` | `0.7.3` | upgraded | Current-syntax fixture parses cleanly. |
 | `tree-sitter-toml-ng` | `0.7.0` | `0.7.0` | `0.7.0` | current | No newer crates.io release. |
 | `tree-sitter-typescript` | `0.23.2` | `0.23.2` | `0.23.2` | current | Covers `typescript` and `tsx`; no newer crates.io release. |
 | `tree-sitter-yaml` | `0.7.2` | `0.7.2` | `0.7.2` | current | Manifest now records the locked current release. |
 | `tree-sitter-zig` | `1.1.2` | `1.1.2` | `1.1.2` | current | No newer crates.io release. |
 | `tree-sitter-powershell` | `0.26.4` | vendored `0.26.6-julie.1` | upstream fork | pinned | Supplied by the extractor tag. |
-| `tree-sitter-qmljs` | git `606a66b96a13ef30ed5c7ec7e5adc20a9a40157a` | git `606a66b96a13ef30ed5c7ec7e5adc20a9a40157a` | git source | pinned | No remote movement during audit; manifest now pins `rev`. |
-| `tree-sitter-razor` | git `fba8571f06c06aa5acca01e3d762f5a5e78dc50f` | git `c1a8585fc91ef916bb43e4fab34cbead24b2d9e0` | owned fork | upgraded and pinned | Public expression nodes and current Razor template syntax are certified. |
+| `tree-sitter-qmljs` | git `606a66b96a13ef30ed5c7ec7e5adc20a9a40157a` | `0.3.1` | `0.3.1` | upgraded | Returned to crates.io in `julie-extractors v3.15.0`. |
+| `tree-sitter-razor` | git `fba8571f06c06aa5acca01e3d762f5a5e78dc50f` | git `446857a23ffe6593d57a544827f4c9e36a19a16c` | owned fork | upgraded and pinned | Public expression nodes and current Razor template syntax are certified. |
 | `tree-sitter-vb-dotnet` | `0.1.0` | vendored `0.1.0-julie.1` | upstream fork | pinned | Supplied by the extractor tag. |
 
 ## Commands

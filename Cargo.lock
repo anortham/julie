@@ -1417,7 +1417,7 @@ dependencies = [
 
 [[package]]
 name = "julie"
-version = "8.0.1"
+version = "8.1.0"
 dependencies = [
  "anyhow",
  "async-recursion",
@@ -1515,8 +1515,8 @@ dependencies = [
 
 [[package]]
 name = "julie-extractors"
-version = "3.13.0"
-source = "git+https://github.com/anortham/julie-extractors?tag=v3.13.0#738bd50304b87f9d2826f49efccca063d1f08029"
+version = "3.17.2"
+source = "git+https://github.com/anortham/julie-extractors?tag=v3.17.2#51c7e74a61dafe05263379e2a420522732ebc293"
 dependencies = [
  "anyhow",
  "md5",
@@ -3452,8 +3452,9 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter-c-sharp"
-version = "0.23.5"
-source = "git+https://github.com/anortham/tree-sitter-c-sharp?rev=388c0e74f41a3f074f4bbc0f62aaf4e6ca48fffe#388c0e74f41a3f074f4bbc0f62aaf4e6ca48fffe"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "21693507657ac083a43a7b00452521eef1760a54dbde80d9b1567367daa5257d"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -3502,7 +3503,7 @@ dependencies = [
 [[package]]
 name = "tree-sitter-erlang"
 version = "0.21.0-julie.1"
-source = "git+https://github.com/anortham/julie-extractors?tag=v3.13.0#738bd50304b87f9d2826f49efccca063d1f08029"
+source = "git+https://github.com/anortham/julie-extractors?tag=v3.17.2#51c7e74a61dafe05263379e2a420522732ebc293"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -3645,7 +3646,7 @@ dependencies = [
 [[package]]
 name = "tree-sitter-powershell"
 version = "0.26.6-julie.1"
-source = "git+https://github.com/anortham/julie-extractors?tag=v3.13.0#738bd50304b87f9d2826f49efccca063d1f08029"
+source = "git+https://github.com/anortham/julie-extractors?tag=v3.17.2#51c7e74a61dafe05263379e2a420522732ebc293"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -3672,8 +3673,9 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter-qmljs"
-version = "0.3.0"
-source = "git+https://github.com/yuja/tree-sitter-qmljs?rev=606a66b96a13ef30ed5c7ec7e5adc20a9a40157a#606a66b96a13ef30ed5c7ec7e5adc20a9a40157a"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6ed3a7040df54fed1183801ad482139622bf9b9ec1c5f7ee36c5ece25806c58"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -3692,7 +3694,7 @@ dependencies = [
 [[package]]
 name = "tree-sitter-razor"
 version = "0.1.1"
-source = "git+https://github.com/anortham/tree-sitter-razor?rev=c1a8585fc91ef916bb43e4fab34cbead24b2d9e0#c1a8585fc91ef916bb43e4fab34cbead24b2d9e0"
+source = "git+https://github.com/anortham/tree-sitter-razor?rev=446857a23ffe6593d57a544827f4c9e36a19a16c#446857a23ffe6593d57a544827f4c9e36a19a16c"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -3701,7 +3703,7 @@ dependencies = [
 [[package]]
 name = "tree-sitter-regex"
 version = "0.25.0-julie.1"
-source = "git+https://github.com/anortham/julie-extractors?tag=v3.13.0#738bd50304b87f9d2826f49efccca063d1f08029"
+source = "git+https://github.com/anortham/julie-extractors?tag=v3.17.2#51c7e74a61dafe05263379e2a420522732ebc293"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -3739,8 +3741,8 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter-sequel-tsql"
-version = "0.4.2-julie.1"
-source = "git+https://github.com/anortham/julie-extractors?tag=v3.13.0#738bd50304b87f9d2826f49efccca063d1f08029"
+version = "0.4.2-julie.6"
+source = "git+https://github.com/anortham/julie-extractors?tag=v3.17.2#51c7e74a61dafe05263379e2a420522732ebc293"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -3779,7 +3781,7 @@ dependencies = [
 [[package]]
 name = "tree-sitter-vb-dotnet"
 version = "0.1.0-julie.1"
-source = "git+https://github.com/anortham/julie-extractors?tag=v3.13.0#738bd50304b87f9d2826f49efccca063d1f08029"
+source = "git+https://github.com/anortham/julie-extractors?tag=v3.17.2#51c7e74a61dafe05263379e2a420522732ebc293"
 dependencies = [
  "cc",
  "tree-sitter-language",

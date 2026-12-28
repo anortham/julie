@@ -65,7 +65,7 @@ jobs:
             exe_suffix: ""
 
           # Linux (sidecar bundled by pack-release.sh, vulkan)
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             exe_suffix: ""
 

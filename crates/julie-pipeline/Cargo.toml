@@ -11,7 +11,7 @@ description = "Indexing and embedding pipeline layer above julie-index"
 julie-core = { path = "../julie-core" }
 julie-index = { path = "../julie-index" }
 julie-facts = { path = "../julie-facts" }
-julie-extractors = { git = "https://github.com/anortham/julie-extractors", tag = "v3.13.0" }
+julie-extractors = { git = "https://github.com/anortham/julie-extractors", tag = "v3.17.2" }
 
 # Async runtime
 tokio = { version = "1.47.1", features = ["full"] }
