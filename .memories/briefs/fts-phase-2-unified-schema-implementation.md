@@ -1,9 +1,9 @@
 ---
 id: fts-phase-2-unified-schema-implementation
 title: FTS Phase 2 — Unified Schema Implementation
-status: active
+status: archived
 created: 2026-05-22T02:19:12.560Z
-updated: 2026-05-22T02:19:12.560Z
+updated: 2026-12-27T22:55:37.000Z
 tags:
   - fts-ranking
   - phase-2

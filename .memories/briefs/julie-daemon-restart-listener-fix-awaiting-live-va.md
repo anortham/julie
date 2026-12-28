@@ -1,9 +1,9 @@
 ---
 id: julie-daemon-restart-listener-fix-awaiting-live-va
 title: Julie Daemon Restart Listener Fix — Awaiting Live Validation Before v7.10.0
-status: active
+status: archived
 created: 2026-05-17T22:56:29.320Z
-updated: 2026-05-17T22:56:29.320Z
+updated: 2026-12-27T22:55:37.000Z
 tags:
   - daemon
   - bug-fix
