@@ -142,7 +142,7 @@ jobs:
       - name: Verify Windows executable lock
         if: matrix.os == 'windows-latest'
         shell: pwsh
-        run: .github/scripts/test-windows-executable-lock.ps1 -Archive $env:ARCHIVE -CandidateSha $env:CANDIDATE_SHA
+        run: .github/scripts/test-windows-executable-lock.ps1 -Archive (Split-Path -Leaf $env:ARCHIVE) -CandidateSha $env:CANDIDATE_SHA
 
       - name: Upload qualification archive and log
         uses: actions/upload-artifact@v7
