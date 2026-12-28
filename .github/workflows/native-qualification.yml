@@ -40,8 +40,17 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - name: Shorten the Cargo home (Windows path limit)
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: echo 'CARGO_HOME=C:\c' >> "$GITHUB_ENV"
+
+      - name: Use the Apple linker (macOS Intel has no prebuilt lld)
+        if: matrix.os == 'macos-15-intel'
+        run: echo 'RUSTFLAGS=-C link-arg=-fuse-ld=ld' >> "$GITHUB_ENV"
+
       - name: Install lld (macOS)
-        if: startsWith(matrix.os, 'macos')
+        if: matrix.os == 'macos-latest'
         run: |
           brew install lld
           echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
@@ -63,7 +72,7 @@ jobs:
             shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
+          echo "ARCHIVE=$(basename "$ARCHIVE")" >> "$GITHUB_ENV"
           echo "CANDIDATE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
       - name: Verify archive
@@ -133,7 +142,7 @@ jobs:
       - name: Verify Windows executable lock
         if: matrix.os == 'windows-latest'
         shell: pwsh
-        run: .github/scripts/test-windows-executable-lock.ps1 -Archive $env:ARCHIVE -CandidateSha $env:CANDIDATE_SHA
+        run: .github/scripts/test-windows-executable-lock.ps1 -Archive (Split-Path -Leaf $env:ARCHIVE) -CandidateSha $env:CANDIDATE_SHA
 
       - name: Upload qualification archive and log
         uses: actions/upload-artifact@v7

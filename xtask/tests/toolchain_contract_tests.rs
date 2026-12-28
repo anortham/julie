@@ -592,3 +592,114 @@ fn release_qualification_rejects_invalid_archives_and_partial_public_assets() {
             .contains("public archive checksum mismatch")
     );
 }
+
+#[test]
+fn native_workflows_keep_windows_cargo_checkouts_below_the_path_limit() {
+    for workflow in [
+        read_repo_file(".github/workflows/release.yml"),
+        read_repo_file(".github/workflows/native-qualification.yml"),
+    ] {
+        let shorten = workflow.find("CARGO_HOME=C:\\c").unwrap();
+        let build = workflow.find("cargo build --release").unwrap();
+        assert!(shorten < build);
+    }
+}
+
+#[test]
+fn native_workflows_install_lld_only_where_homebrew_ships_it() {
+    for workflow in [
+        read_repo_file(".github/workflows/release.yml"),
+        read_repo_file(".github/workflows/native-qualification.yml"),
+    ] {
+        let (_, lld_step) = workflow.split_once("- name: Install lld (macOS)").unwrap();
+        assert!(
+            lld_step
+                .trim_start()
+                .starts_with("if: matrix.os == 'macos-latest'")
+        );
+        assert!(workflow.contains("RUSTFLAGS=-C link-arg=-fuse-ld=ld"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn windows_packaging_needs_no_zip_tools() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::process::Command;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let [release, output, commands] = ["release", "output", "commands"].map(|name| {
+        let path = tmp.path().join(name);
+        fs::create_dir(&path).unwrap();
+        path
+    });
+    fs::write(release.join("julie-server.exe"), "server").unwrap();
+    let asset = tmp
+        .path()
+        .join("julie-semantic-sidecar-0.1.0-x86_64-pc-windows-msvc-vulkan-portable.zip");
+    let python = |script: &str, archive: &PathBuf| {
+        let result = Command::new("python3")
+            .args(["-c", script])
+            .arg(archive)
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        String::from_utf8(result.stdout).unwrap()
+    };
+    python(
+        r#"import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.writestr("julie-semantic-sidecar.exe", "sidecar")
+    z.writestr("package-manifest.json", '{"schema_version":2,"rust_target":"x86_64-pc-windows-msvc","files":[]}')"#,
+        &asset,
+    );
+
+    for (name, script) in [
+        (
+            "gh",
+            "#!/bin/sh\nwhile [ \"$1\" != \"--dir\" ]; do shift; done\ncp \"$FAKE_ASSET\" \"$2\"\n",
+        ),
+        (
+            "sha256sum",
+            "#!/bin/sh\necho \"659c952b405a087b98775e9fc68223b067955b61f525d7647e50087fe052972d  $1\"\n",
+        ),
+    ] {
+        let path = commands.join(name);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let resolve = |command: &str| {
+        let found = Command::new("sh")
+            .args(["-c", &format!("command -v {command}")])
+            .output()
+            .unwrap();
+        PathBuf::from(String::from_utf8(found.stdout).unwrap().trim())
+    };
+    for command in [
+        "cp", "cut", "find", "grep", "mkdir", "mktemp", "python3", "rm",
+    ] {
+        symlink(resolve(command), commands.join(command)).unwrap();
+    }
+
+    let result = Command::new(resolve("bash"))
+        .arg(repo_file(".github/scripts/pack-release.sh"))
+        .args(["x86_64-pc-windows-msvc", "8.0.0"])
+        .args([&release, &output])
+        .env("PATH", &commands)
+        .env("FAKE_ASSET", &asset)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let entries = python(
+        "import sys, zipfile; print(*sorted(zipfile.ZipFile(sys.argv[1]).namelist()))",
+        &output.join("julie-v8.0.0-x86_64-pc-windows-msvc.zip"),
+    );
+    assert_eq!(
+        entries.trim(),
+        "julie-semantic-sidecar.exe julie-server.exe package-manifest.json"
+    );
+}
